@@ -1,0 +1,928 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>qwerty7min</title>
+<style>
+  :root {
+    --paper: #fbfbfa;
+    --ink: #1d1d1f;
+    --muted: #9b9b9f;
+    --faint: #e6e6e3;
+    --err: #e5484d;
+    --f-i: #dce8ff;
+    --f-m: #dcf2e2;
+    --f-r: #fbefcb;
+    --f-p: #fadfe1;
+    --u: min(2.6rem, 6vw);
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #161618;
+      --ink: #ececee;
+      --muted: #6c6c72;
+      --faint: #2a2a2e;
+      --err: #ff6369;
+      --f-i: #1e2b47;
+      --f-m: #1b3324;
+      --f-r: #383017;
+      --f-p: #3b2124;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); }
+  body {
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 46rem; margin: 7vh auto; padding: 0 1.5rem; }
+  #kbd { max-width: calc(var(--u) * 15 + 56px); }
+  [hidden] { display: none !important; }
+  .muted { color: var(--muted); }
+  kbd {
+    font: 600 0.8em var(--mono);
+    border: 1px solid var(--faint);
+    border-radius: 4px;
+    padding: 0 0.35em;
+  }
+
+  /* menu */
+  h1 { font-size: 1.35rem; font-weight: 650; letter-spacing: -0.01em; margin: 0; }
+  .sub { margin: 0.15rem 0 2rem; }
+  #lessons {
+    list-style: none; padding: 0; margin: 0;
+    columns: 2; column-gap: 2.5rem;
+  }
+  #lessons li {
+    display: flex; align-items: baseline; gap: 0.75rem;
+    padding: 0.2rem 0.4rem; margin: 0 -0.4rem;
+    border-radius: 5px; cursor: pointer;
+    break-inside: avoid;
+  }
+  #lessons li:hover { background: var(--faint); }
+  #lessons li.sel { background: var(--ink); color: var(--paper); }
+  #lessons li.sel .n { color: inherit; }
+  #lessons .n {
+    width: 1.5rem; text-align: right; flex: none;
+    font-family: var(--mono); color: var(--muted);
+  }
+  .bar {
+    display: flex; justify-content: space-between; align-items: baseline;
+    margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--faint);
+  }
+  .opts span { cursor: pointer; margin-right: 1.25rem; }
+  .opts b { font-weight: 600; }
+  #prompt { font-family: var(--mono); }
+  #prompt .caret {
+    display: inline-block; width: 0.6em; height: 1.1em; vertical-align: -0.2em;
+    background: var(--ink); animation: blink 1s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+  #lessons .best {
+    margin-left: auto; padding-left: 0.5rem;
+    font: 0.8rem var(--mono); font-variant-numeric: tabular-nums; color: var(--muted);
+  }
+  #lessons li.sel .best { color: inherit; opacity: 0.7; }
+  #note { min-height: 1.5em; margin-top: 0.5rem; text-align: right; font-family: var(--mono); font-size: 0.85rem; color: var(--muted); white-space: pre; }
+  #note.err { color: var(--err); }
+  .credit { margin-top: 3rem; font-size: 0.8rem; }
+
+  /* lesson */
+  .head { display: flex; justify-content: space-between; margin-bottom: 1.25rem; }
+  .head #title { font-weight: 600; }
+  #kbd { display: flex; flex-direction: column; gap: 4px; margin-bottom: 2rem; user-select: none; }
+  #kbd .row { display: flex; gap: 4px; }
+  #kbd .key {
+    position: relative;
+    flex: var(--w, 1) 1 0;
+    min-width: 0;
+    height: var(--u);
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font: 500 0.8rem/1.05 var(--mono);
+    color: color-mix(in srgb, var(--ink) 70%, transparent);
+    transition: background 60ms, color 60ms;
+  }
+  #kbd .key.mod { font: 0.68rem system-ui, sans-serif; color: var(--muted); }
+  #kbd .key small { font-size: 0.68rem; opacity: 0.75; }
+  #kbd .f-i { background: var(--f-i); }
+  #kbd .f-m { background: var(--f-m); }
+  #kbd .f-r { background: var(--f-r); }
+  #kbd .f-p { background: var(--f-p); }
+  #kbd .home::after {
+    content: ""; position: absolute; bottom: 5px;
+    width: 0.55rem; height: 2px; border-radius: 1px; background: currentColor; opacity: 0.6;
+  }
+  #kbd .key.want { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  #kbd .key.press { box-shadow: inset 0 0 0 2px var(--ink); }
+  #kbd .key.press.miss { box-shadow: inset 0 0 0 2px var(--err); }
+
+  #text {
+    font: 1.12rem/1.95 var(--mono);
+    white-space: pre-wrap;
+    min-height: calc(1.12rem * 1.95 * 6);
+    margin: 0;
+    color: var(--muted);
+  }
+  #text .d { color: var(--ink); }
+  #text .c { background: var(--ink); color: var(--paper); border-radius: 2px; }
+  #text .c.err { background: var(--err); }
+  #text .nl.c::before { content: "\21B5"; }
+  #status {
+    font: 0.85rem var(--mono); font-variant-numeric: tabular-nums;
+    margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--faint);
+    white-space: pre;
+  }
+
+  /* results */
+  #results h2 { font-size: 1.1rem; font-weight: 600; margin: 0 0 1.5rem; }
+  #stats { display: grid; grid-template-columns: max-content max-content; gap: 0.35rem 2.5rem; margin: 0; }
+  #stats dt { color: var(--muted); }
+  #stats dd { margin: 0; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  #stats dd.muted { font-family: inherit; margin-top: 0.75rem; }
+  #results .bar { margin-top: 2.5rem; }
+</style>
+</head>
+<body>
+<main>
+  <section id="menu">
+    <h1>qwerty7min</h1>
+    <p class="sub muted">a qwerty typing tutor</p>
+    <ol id="lessons"></ol>
+    <div class="bar">
+      <div class="opts">
+        <span id="opt-nasty"><kbd>N</kbd> nastiness <b>off</b></span>
+        <span id="opt-hide"><kbd>H</kbd> keyboard <b>shown</b></span>
+      </div>
+      <div id="prompt"><span class="muted">lesson</span> <span id="num"></span><span class="caret"></span></div>
+    </div>
+    <div id="note"></div>
+    <p class="credit muted">After dvorak7min by Ragnar Hojland Espinosa. Type a lesson number and press <kbd>enter</kbd>, or click one.</p>
+  </section>
+
+  <section id="lesson" hidden>
+    <div class="head"><span id="title"></span><span id="page" class="muted"></span></div>
+    <div id="kbd"></div>
+    <pre id="text"></pre>
+    <div id="status"></div>
+  </section>
+
+  <section id="results" hidden>
+    <h2 id="r-title"></h2>
+    <dl id="stats"></dl>
+    <div class="bar muted"><span><kbd>enter</kbd> repeat lesson</span><span><kbd>esc</kbd> back to lessons</span></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+
+/* ---------- lessons ---------- */
+
+// Repeat the words of `s` cyclically to fill a line of at most `width` chars.
+function f(s, width = 60) {
+  const words = s.split(" ");
+  let line = words[0];
+  for (let i = 1; line.length + 1 + words[i % words.length].length <= width; i++) {
+    line += " " + words[i % words.length];
+  }
+  return line;
+}
+
+// A lesson is a name and a list of pages; each page is a list of lines.
+const L = (name, ...pages) => ({ name, pages: pages.map(p => p.join("\n")) });
+
+const LESSONS = [
+  L("FJ: home row, index fingers", [
+    f("ffff jjjj"),
+    f("ffff jjjj"),
+    f("fj fj fj fj jf jf jf jf"),
+    f("fjf jfj ffj jjf fjj jff"),
+    f("f j fj jf ffj jjf fjf jfj"),
+  ]),
+
+  L("DK: home row, second fingers", [
+    f("dddd kkkk"),
+    f("dddd kkkk"),
+    f("dk dk dk dk kd kd kd kd"),
+    f("dkd kdk ddk kkd dkk kdd"),
+    f("d k dk kd ddk kkd dkd kdk"),
+  ]),
+
+  L("DFJK: comprehensive", [
+    f("dddd ffff jjjj kkkk"),
+    f("dddd ffff jjjj kkkk"),
+    f("fj dk jf kd fd jk df kj"),
+    f("fjd kdj dkf jfk ffd kkj"),
+    f("dfjk kjfd fdkj jkdf dkfj"),
+  ]),
+
+  L("SL: home row, third fingers", [
+    f("ssss llll"),
+    f("ssss llll"),
+    f("sl sl sl sl ls ls ls ls"),
+    f("sls lsl ssl lls sll lss"),
+    f("s l sl ls sls lsl ssl lls"),
+  ]),
+
+  L("SL: comprehensive", [
+    f("dddd ffff jjjj kkkk llll ssss"),
+    f("dddd ffff jjjj kkkk llll ssss"),
+  ], [
+    f("sd sf sj sk ls ld lf lj lk"),
+    f("sdf lkj dfs kjl fsd jlk"),
+    f("sdfj kl sdfj kl ljkf ds ljkf ds"),
+    f("ffs jjl dds kkl ssd llk sfd ljk"),
+  ]),
+
+  L("A;: home row, fourth fingers", [
+    f("aaaa ;;;;"),
+    f("aaaa ;;;;"),
+    f("a; a; a; a; ;a ;a ;a ;a"),
+    f("aa; ;;a a;a ;a; aa; ;;a"),
+  ]),
+
+  L("A;: comprehensive", [
+    f("aaaa dddd ffff jjjj kkkk llll ssss ;;;;"),
+    f("as as as as ad ad ad ad all all all all"),
+    f("dad dad dad dad lad lad lad lad sad sad sad"),
+    f("fad fad fad fad add add add add ask ask ask"),
+    f("fall fall fall falls lass lass lass alas alas"),
+    f("flask flask flask salad salad salad salads"),
+  ], [
+    "a sad lad; a sad dad",
+    "dad asks a lad",
+    "all lads fall; alas",
+    "a lass adds salads",
+    "dad asks; a lad falls",
+    "as a lad falls; dad asks all lads",
+  ]),
+
+  L("GH: index fingers stretching home", [
+    f("gggg hhhh"),
+    f("gh gh gh gh hg hg hg hg"),
+    f("ffff gggg hhhh jjjj"),
+    f("fg fg fg fg hj hj hj hj"),
+    f("gag gag gag had had had has has has"),
+    f("hag hag hag gash gash gash hash hash hash"),
+  ]),
+
+  L("Home row", [
+    "aaaa dddd ffff gggg hhhh jjjj kkkk llll ssss ;;;;",
+    "aaaa dddd ffff gggg hhhh jjjj kkkk llll ssss ;;;;",
+  ], [
+    "Dad had a flask",
+    "A lass has a glass",
+    "Hal asks a sad lad",
+    "Al has a flag; Dad has a flask",
+    "Hal had half a salad; Sasha had salsa",
+    "Dad shall ask Hal; Hal shall ask Sasha",
+  ], [
+    "A glad lad has a flag",
+    "Sasha shall add gas",
+    "Alas; a sad lad has a gash",
+    "Dahl had a saga; Kafka had a saga",
+    "All lads had flasks; all gals had a glass",
+    "Hal shall dash half a hall",
+  ]),
+
+  L("RU: index fingers up", [
+    f("rrrr uuuu"),
+    f("rrrr uuuu"),
+    f("ru ru ru ru ur ur ur ur"),
+    f("ffff rrrr jjjj uuuu"),
+    f("fr fr fr fr ju ju ju ju"),
+    f("fur fur fur jug jug jug rug rug rug"),
+    f("hug hug hug dug dug dug rush rush rush"),
+  ]),
+
+  L("RU: comprehensive", [
+    "aaaa dddd ffff gggg hhhh jjjj kkkk llll rrrr ssss uuuu ;;;;",
+    f("jar jar jar jar rug rug rug rug fur fur fur fur"),
+    f("hug hug hug hug dull dull dull full full full"),
+    f("hard hard hard sugar sugar sugar usual usual"),
+    f("rural rural rural shrug shrug shrug lurk lurk"),
+  ], [
+    "Russ had a full jar",
+    "Sarah dug as hard as Russ",
+    "A dull gull lurks as Raul shrugs",
+    "Dad hugs Sarah; Sarah hugs Dad",
+    "Hal has a rug; Sasha has a jug",
+    "Rural lads lurk as rural gals rush",
+  ], [
+    "Raul had a hard skull",
+    "Sarah drags a full jug",
+    "Dad shrugs as Russ hurls a jug",
+    "Hugh had a sugar rush",
+    "A gull hurls a slug as Hal laughs",
+    "Laura shall guard a jar as Gus lurks",
+  ]),
+
+  L("EI: second fingers up", [
+    f("eeee iiii"),
+    f("eeee iiii"),
+    f("ei ei ei ei ie ie ie ie"),
+    f("dddd eeee kkkk iiii"),
+    f("de de de de ki ki ki ki"),
+    f("die die die lie lie lie like like like"),
+    f("hike hike hike side side side idea idea idea"),
+  ]),
+
+  L("EI: comprehensive", [
+    "aaaa dddd eeee ffff gggg hhhh iiii jjjj kkkk",
+    "llll rrrr ssss uuuu ;;;;",
+  ], [
+    "Ellie hid her red sled",
+    "She said Jake liked her idea",
+    "Fried fish is his ideal dish",
+    "Lisa likes fresh figs; Hugh likes kale",
+    "Gail rides a large jade glider",
+    "Uriel desired a ride as far as Delhi",
+  ], [
+    "Sheila asked if Freddie had a sled",
+    "Rare red radishes are fried as a side dish",
+    "Julie giggled as Haskell sulked",
+    "Eddie skidded; his sled slid as far as a ridge",
+    "Lili dreads deer as she fears elk",
+    "His aide raised a red flag as a fire flared",
+  ]),
+
+  L("WO: third fingers up", [
+    f("wwww oooo"),
+    f("wwww oooo"),
+    f("wo wo wo wo ow ow ow ow"),
+    f("ssss wwww llll oooo"),
+    f("sw sw sw sw lo lo lo lo"),
+    f("low low low owl owl owl slow slow slow"),
+    f("word word word woe woe woe wool wool wool"),
+  ]),
+
+  L("WO: comprehensive", [
+    "aaaa dddd eeee ffff gggg hhhh iiii jjjj kkkk llll",
+    "oooo rrrr ssss uuuu wwww ;;;;",
+  ], [
+    "Rosie worked as a sailor",
+    "Our old dog Rufus whirls as he howls",
+    "Lori would like a fresh salad",
+    "Douglas sold his old sofa",
+    "Who would refuse a free ride",
+    "Howard lowered his oars",
+  ], [
+    "Lewis showed Wilfred his old sword",
+    "Gloria flew as far as Oslo",
+    "Joe wore a wool hood as he skied",
+    "Fold four old rags as Joe washes a dish",
+    "Elwood drew a dark gold horse",
+    "A wise old owl showed us a road",
+  ]),
+
+  L("QP: fourth fingers up", [
+    f("qqqq pppp"),
+    f("qqqq pppp"),
+    f("qp qp qp qp pq pq pq pq"),
+    f("aaaa qqqq ;;;; pppp"),
+    f("aq aq aq aq ;p ;p ;p ;p"),
+    f("pal pal pal pad pad pad lap lap lap"),
+    f("quip quip quip quad quad quad pique pique"),
+  ]),
+
+  L("QP: comprehensive", [
+    "aaaa dddd eeee ffff gggg hhhh iiii jjjj kkkk llll",
+    "oooo pppp qqqq rrrr ssss uuuu wwww ;;;;",
+  ], [
+    "Paula is so proud of her apple pie",
+    "Philip squeaked as he slipped",
+    "A pale purple sheep sleeps",
+    "Pierre jogged as far as Paris",
+    "Sequoias are huge",
+    "Pedro shipped a squid",
+  ], [
+    "Spare a pear for a poor hiker",
+    "Opal dropped a large plaque",
+    "Please keep a spare pair of shoes",
+    "A quail sped for a hedge",
+    "Phil poured a dipper of soup",
+    "Add paprika or pepper as desired",
+  ]),
+
+  L("TY: index fingers stretching up", [
+    f("tttt yyyy"),
+    f("tttt yyyy"),
+    f("ty ty ty ty yt yt yt yt"),
+    f("rrrr tttt yyyy uuuu"),
+    f("rt rt rt rt yu yu yu yu"),
+    f("toy toy toy try try try yet yet yet"),
+    f("they they they type type type tray tray tray"),
+  ]),
+
+  L("Upper and home rows", [
+    "aaaa dddd eeee ffff gggg hhhh iiii jjjj kkkk llll",
+    "oooo pppp qqqq rrrr ssss tttt uuuu wwww yyyy ;;;;",
+    "aaaa dddd eeee ffff gggg hhhh iiii jjjj kkkk llll",
+    "oooo pppp qqqq rrrr ssss tttt uuuu wwww yyyy ;;;;",
+  ], [
+    "There is a tall tree past the old lake",
+    "Write your story; read it aloud",
+    "Today the old sheriff rode to the lake",
+    "Hey; are you ready for the party",
+    "The poet wrote a sad story",
+    "Tyler forgot his keys at the theater",
+  ], [
+    "The quiet lake water looked deep",
+    "Polly put the kettle out to dry",
+    "Freddie typed a letter to his sister",
+    "Kate lost her sweater at the airport",
+    "Our tutor said that the essay is due today",
+    "Joseph heard the whistle as the trolley left",
+  ], [
+    "Yesterday the purple tulips wilted at last",
+    "A wise lawyer agrees to settle",
+    "Jeff ate three huge pears",
+    "The tide rose; the ships drifted ashore",
+    "Quite a few people stayed at the hotel",
+    "Tess said it was the greatest day of her life",
+  ]),
+
+  L("VM: index fingers down", [
+    f("vvvv mmmm"),
+    f("vvvv mmmm"),
+    f("vm vm vm vm mv mv mv mv"),
+    f("ffff vvvv jjjj mmmm"),
+    f("fv fv fv fv jm jm jm jm"),
+    f("vat vat vat mud mud mud move move move"),
+    f("mist mist mist vile vile vile vim vim vim"),
+  ]),
+
+  L("VM: comprehensive", [
+    "aaaa dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm",
+    "oooo pppp qqqq rrrr ssss tttt uuuu vvvv wwww yyyy ;;;;",
+  ], [
+    "My mother drives a very old jeep",
+    "Vivid memories stay with us forever",
+    "Mike moved his sofa to the mall",
+    "Marvel at the vast purple sky",
+    "Give me five more days",
+    "Molly loves warm mashed potatoes",
+  ], [
+    "Steve made a movie with his mom",
+    "Valerie hummed a lovely melody",
+    "The mayor arrived late; it was very awkward",
+    "Most of us view May as the warmest time of year",
+    "Vera kept a diary of her travels",
+    "Tom wore a velvet vest to the party",
+  ]),
+
+  L("C,: second fingers down", [
+    f("cccc ,,,,"),
+    f("cccc ,,,,"),
+    f("c, c, c, c, ,c ,c ,c ,c"),
+    f("dddd cccc kkkk ,,,,"),
+    f("dc dc dc dc k, k, k, k,"),
+    f("cat, cat, cat, cut, cut, cut, call, call, call,"),
+    f("cake, cake, cod, cod, ice, ice, kick, kick,"),
+  ]),
+
+  L("C,: comprehensive", [
+    "aaaa cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm",
+    "oooo pppp qqqq rrrr ssss tttt uuuu vvvv wwww yyyy ,,,, ;;;;",
+  ], [
+    "Clara, Carol, Cecil or Cora will come",
+    "I like coffee, cocoa, or hot cider",
+    "Carl, a clever cook, made a classic curry",
+    "Chuck picked up a cactus, sadly",
+    "Of course, Jack will cook supper",
+    "Cats, as a rule, are quite picky",
+  ], [
+    "Cecily, the city clerk, collects old clocks",
+    "Chris carried a crate of carrots",
+    "Mice, cats, rats, cows; we care for them all",
+    "Cody, I suspect, is a cheerful fellow",
+    "Classical music calms a restless soul",
+    "Coach Mack yelled, clapped, cheered, cried",
+  ]),
+
+  L("X.: third fingers down", [
+    f("xxxx ...."),
+    f("xxxx ...."),
+    f("x. x. x. x. .x .x .x .x"),
+    f("ssss xxxx llll ...."),
+    f("sx sx sx sx l. l. l. l."),
+    f("ax. ax. ax. ox. ox. ox. six. six. six."),
+    f("wax. wax. fox. fox. tax. tax. mix. mix."),
+  ]),
+
+  L("X.: comprehensive", [
+    "aaaa cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm",
+    "oooo pppp qqqq rrrr ssss tttt uuuu vvvv wwww xxxx yyyy",
+    ",,,, .... ;;;;",
+  ], [
+    "Max fixed the old taxi.",
+    "Six foxes jumped over the wall.",
+    "Alex, the expert, explored a cave.",
+    "The tax office closed early today.",
+    "Rex waxed the floor; it looked perfect.",
+    "Lexi relaxed at the spa for six hours.",
+  ], [
+    "Dr. Fox expected us at exactly six.",
+    "The axe was sharp, so Max chopped wood.",
+    "Extra effort, said the coach, really pays off.",
+    "Mix the flour, sugar, milk, eggs.",
+    "Felix was excited; it was his sixth trip.",
+    "Texas is huge. Its sky is vast.",
+  ], [
+    "Roxy explored the dusty, quiet attic.",
+    "She saw a pair of old wax masks there.",
+    "Alex expected a reply. It was a week late.",
+    "Fix it fast; the experts arrive at six.",
+  ]),
+
+  L("Z/: fourth fingers down", [
+    f("zzzz ////"),
+    f("zzzz ////"),
+    f("z/ z/ z/ z/ /z /z /z /z"),
+    f("aaaa zzzz ;;;; ////"),
+    f("az az az az ;/ ;/ ;/ ;/"),
+    f("zap zap zap zip zip zip zoo zoo zoo"),
+    f("zest zest zest haze haze haze w/o w/o w/o"),
+  ]),
+
+  L("Z/: comprehensive", [
+    "aaaa cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm",
+    "oooo pppp qqqq rrrr ssss tttt uuuu vvvv wwww xxxx yyyy zzzz",
+    ",,,, .... ;;;; ////",
+  ], [
+    "Zoe ate a pizza at the plaza.",
+    "Yes/okay? Say it clearly.",
+    "The lazy lizard dozed all day.",
+    "Liz/Zack: please see the memo.",
+    "Zero degrees? That is frigid.",
+    "Six quail grazed at the zoo.",
+  ], [
+    "Zach played jazz w/ his crew.",
+    "Hazel, a zealous zookeeper, fed the gazelles.",
+    "Who/what/where? Ask the wizard.",
+    "Fuzzy socks keep my feet cozy.",
+    "Daze, haze, maze, craze, gaze.",
+    "Ozzie quizzed us; we were puzzled.",
+  ]),
+
+  L("BN: index fingers stretching down", [
+    f("bbbb nnnn"),
+    f("bbbb nnnn"),
+    f("bn bn bn bn nb nb nb nb"),
+    f("ffff bbbb jjjj nnnn"),
+    f("fb fb fb fb jn jn jn jn"),
+    f("bin bin bin ban ban ban nab nab nab"),
+    f("bun bun bun nib nib nib bank bank bank"),
+  ]),
+
+  L("All rows", [
+    "The quick brown fox jumps over the lazy dog.",
+    "Pack my box with five dozen liquor jugs.",
+    "How vexingly quick daft zebras jump.",
+    "Sphinx of black quartz, judge my vow.",
+    "The five boxing wizards jump quickly.",
+    "Jackdaws love my big sphinx of quartz.",
+  ], [
+    "Bright vixens jump; dozy fowl quack.",
+    "Waltz, bad nymph, for quick jigs vex.",
+    "Amazingly few discotheques provide jukeboxes.",
+    "Brown jars prevented the mixture from freezing too quickly.",
+    "Back in June we delivered oxygen equipment of the same size.",
+    "Jim quickly realized that the beautiful gowns are expensive.",
+  ], [
+    "Banjo music, an unlikely favorite, won the crowd over.",
+    "Nobody knew why the bakery had boxed up every bun.",
+    "Benjamin quietly mixed the batter; Zelda baked it.",
+    "Both brands, in my opinion, are fine.",
+    "Can a band of nine baboons sing in unison?",
+    "Next November, Ben and Nina will visit Brazil.",
+  ]),
+];
+
+/* ---------- app ---------- */
+
+const $ = id => document.getElementById(id);
+const el = (tag, text = "") => Object.assign(document.createElement(tag), { textContent: text });
+
+/* remembered between visits: settings, last lesson played, results by lesson name */
+
+const saved = { nasty: false, hide: false, last: null, results: {} };
+try { Object.assign(saved, JSON.parse(localStorage.getItem("qwerty7min") || "{}")); } catch {}
+function save() {
+  try { localStorage.setItem("qwerty7min", JSON.stringify(saved)); } catch {}
+}
+
+const fmt = r => `${r.cpm} cpm, ${r.acc.toFixed(1)}%`;
+
+/* keyboard */
+
+// Finger for each column of the q, a and z rows (the number row is shifted by one).
+const FINGER = "prmiiiimrpppp";
+const ROWS = [
+  { base: "`1234567890-=", shift: "~!@#$%^&*()_+", post: ["Backspace", 2] },
+  { base: "qwertyuiop[]\\", shift: "QWERTYUIOP{}|", pre: ["Tab", 1.5] },
+  { base: "asdfghjkl;'", shift: 'ASDFGHJKL:"', pre: ["Caps", 1.75], post: ["Enter", 2.25] },
+  { base: "zxcvbnm,./", shift: "ZXCVBNM<>?", pre: ["Shift", 2.25, "ShiftLeft"], post: ["Shift", 2.75, "ShiftRight"] },
+];
+const keyOf = new Map();          // typed character -> { el, shift, left }
+const mods = Object.create(null); // modifier name -> element
+
+function addKey(row, w, cls) {
+  const key = row.appendChild(el("div"));
+  key.className = "key " + cls;
+  if (w !== 1) key.style.setProperty("--w", w);
+  return key;
+}
+
+function buildKeyboard() {
+  const kbd = $("kbd");
+  const newRow = () => Object.assign(kbd.appendChild(el("div")), { className: "row" });
+  const addMod = (row, [name, w, id]) => {
+    mods[id || name] = addKey(row, w, "mod");
+    mods[id || name].textContent = name.toLowerCase();
+  };
+  ROWS.forEach((r, ri) => {
+    const row = newRow();
+    if (r.pre) addMod(row, r.pre);
+    [...r.base].forEach((ch, c) => {
+      const finger = ri === 0 ? FINGER[Math.max(c - 1, 0)] : FINGER[c];
+      const key = addKey(row, ri === 1 && c === 12 ? 1.5 : 1, "f-" + finger);
+      if (/[a-z]/.test(ch)) key.textContent = r.shift[c];
+      else key.append(el("small", r.shift[c]), ch);
+      if (ch === "f" || ch === "j") key.classList.add("home");
+      const left = c <= (ri === 0 ? 5 : 4);
+      keyOf.set(ch, { el: key, shift: false, left });
+      keyOf.set(r.shift[c], { el: key, shift: true, left });
+    });
+    if (r.post) addMod(row, r.post);
+  });
+  const row = newRow();
+  row.appendChild(el("div")).style.flex = "3.75 1 0";
+  keyOf.set(" ", { el: addKey(row, 6.25, "mod") });
+  row.appendChild(el("div")).style.flex = "5 1 0";
+  keyOf.set("\n", { el: mods.Enter });
+}
+
+// Highlight the key (and opposite shift) needed for `ch`.
+let wanted = [];
+function want(ch) {
+  wanted.forEach(k => k.classList.remove("want"));
+  const k = keyOf.get(ch);
+  wanted = !k ? [] : k.shift ? [k.el, mods[k.left ? "ShiftRight" : "ShiftLeft"]] : [k.el];
+  wanted.forEach(k => k.classList.add("want"));
+}
+
+// Briefly mark the key the user actually pressed.
+function press(e, ok) {
+  const key = e.key === "Shift" ? mods[e.code]
+    : e.key === "CapsLock" ? mods.Caps
+    : (keyOf.get(e.key === "Enter" ? "\n" : e.key) || {}).el || mods[e.key];
+  if (!key) return;
+  key.classList.toggle("miss", !ok);
+  key.classList.add("press");
+  clearTimeout(key.pressTimer);
+  key.pressTimer = setTimeout(() => key.classList.remove("press", "miss"), 140);
+}
+
+/* screens */
+
+let screen = "menu";
+function show(id) {
+  for (const s of ["menu", "lesson", "results"]) $(s).hidden = s !== id;
+  screen = id;
+}
+
+/* menu */
+
+let typed = "";
+let preselected = false;  // the next digit replaces `typed` rather than extending it
+let menuError = "";
+
+function buildMenu() {
+  $("lessons").replaceChildren(...LESSONS.map((l, i) => {
+    const li = el("li");
+    li.append(
+      Object.assign(el("span", i + 1 + "."), { className: "n" }),
+      el("span", l.name),
+      Object.assign(el("span"), { className: "best" }),
+    );
+    li.onclick = () => start(i);
+    return li;
+  }));
+  $("opt-nasty").onclick = () => toggle("nasty");
+  $("opt-hide").onclick = () => toggle("hide");
+}
+
+function updateMenu() {
+  $("num").textContent = typed;
+  [...$("lessons").children].forEach((li, i) => {
+    const r = saved.results[LESSONS[i].name];
+    li.classList.toggle("sel", String(i + 1) === typed);
+    li.lastChild.textContent = r ? r.best.cpm : "";
+  });
+  $("opt-nasty").querySelector("b").textContent = saved.nasty ? "on" : "off";
+  $("opt-hide").querySelector("b").textContent = saved.hide ? "hidden" : "shown";
+  $("kbd").hidden = saved.hide;
+
+  const lesson = LESSONS[Number(typed) - 1];
+  const r = lesson && saved.results[lesson.name];
+  $("note").textContent = menuError
+    || (r ? `best ${fmt(r.best)}    last ${fmt(r.last)}` : lesson ? "no results yet" : "");
+  $("note").classList.toggle("err", !!menuError);
+}
+
+function toggle(name) {
+  saved[name] = !saved[name];
+  save();
+  updateMenu();
+}
+
+function showMenu() {
+  const last = LESSONS.findIndex(l => l.name === saved.last);
+  typed = last >= 0 ? String(last + 1) : "";
+  preselected = true;
+  menuError = "";
+  updateMenu();
+  show("menu");
+}
+
+function menuKey(e) {
+  menuError = "";
+  const k = e.key.toLowerCase();
+  if (/^[0-9]$/.test(k)) { typed = preselected ? k : (typed + k).slice(-2); preselected = false; }
+  else if (k === "backspace") { typed = preselected ? "" : typed.slice(0, -1); preselected = false; }
+  else if (k === "escape") typed = "";
+  else if (k === "n") toggle("nasty");
+  else if (k === "h") toggle("hide");
+  else if (k === "enter") {
+    const n = Number(typed);
+    if (n >= 1 && n <= LESSONS.length) { e.preventDefault(); return start(n - 1); }
+    menuError = "Invalid lesson number.";
+    typed = "";
+  }
+  else return;
+  e.preventDefault();
+  updateMenu();
+}
+
+/* lesson */
+
+let S = null;   // current session
+let tick = null;
+
+function start(i) {
+  S = { i, page: 0, pos: 0, hits: 0, misses: 0, t0: 0, t1: 0 };
+  saved.last = LESSONS[i].name;
+  save();
+  $("title").textContent = `${i + 1}. ${LESSONS[i].name}`;
+  show("lesson");
+  loadPage();
+  status();
+}
+
+function loadPage() {
+  const pages = LESSONS[S.i].pages;
+  S.text = pages[S.page];
+  S.spans = [...S.text].map(ch => Object.assign(el("span", ch), { className: ch === "\n" ? "nl" : "" }));
+  $("text").replaceChildren(...S.spans);
+  $("page").textContent = pages.length > 1 ? `page ${S.page + 1} of ${pages.length}` : "";
+  S.pos = 0;
+  moveTo(0);
+}
+
+// Move the cursor to `pos`, repainting only the characters in between.
+function moveTo(pos) {
+  const lo = Math.min(pos, S.pos), hi = Math.max(pos, S.pos);
+  S.pos = pos;
+  for (let k = lo; k <= hi && k < S.spans.length; k++) {
+    S.spans[k].classList.toggle("d", k < pos);
+    S.spans[k].classList.toggle("c", k === pos);
+    S.spans[k].classList.remove("err");
+  }
+  want(S.text[pos]);
+}
+
+const blank = c => c === " " || c === "\n";
+
+function lessonKey(e) {
+  if (e.key === "Escape") return S.t0 ? finish(false) : showMenu();
+  if (e.key === "Backspace") {
+    e.preventDefault();
+    press(e, true);
+    if (S.pos > 0) moveTo(S.pos - 1);
+    return;
+  }
+  const ch = e.key === "Enter" ? "\n" : e.key;
+  if (ch.length !== 1) return press(e, true);   // shift, tab, arrows, ...
+  e.preventDefault();
+
+  if (!S.t0) {
+    S.t0 = performance.now();
+    tick = setInterval(status, 100);
+  }
+  const expected = S.text[S.pos];
+  const ok = ch === expected || (blank(ch) && blank(expected));
+  press(e, ok);
+
+  if (ok) {
+    S.hits++;
+    if (S.pos + 1 < S.text.length) moveTo(S.pos + 1);
+    else if (S.page + 1 < LESSONS[S.i].pages.length) { S.page++; loadPage(); }
+    else return finish(true);
+  } else {
+    S.misses++;
+    if (saved.nasty && S.pos > 0) { S.hits--; moveTo(S.pos - 1); }
+    const span = S.spans[S.pos];
+    span.classList.add("err");
+    setTimeout(() => span.classList.remove("err"), 200);
+  }
+  status();
+}
+
+function stats() {
+  const secs = S.t0 ? ((S.t1 || performance.now()) - S.t0) / 1000 : 0;
+  const cps = secs >= 1 ? S.hits / secs : 0;
+  const ratio = S.hits > 0 ? Math.max(0, (100 * (S.hits - S.misses)) / S.hits) : 0;
+  return { secs, cps, ratio };
+}
+
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+function status() {
+  if (!S.t0) {
+    $("status").textContent = "start typing when ready · esc to go back";
+    return;
+  }
+  const { secs, cps, ratio } = stats();
+  $("status").textContent = [
+    `${String(Math.round(cps * 60)).padStart(3)} cpm`,
+    `${String(Math.round(cps * 12)).padStart(3)} wpm`,
+    `${S.hits} hits`,
+    `${S.misses} misses`,
+    clock(secs),
+    `${ratio.toFixed(1)}%`,
+  ].join("    ");
+}
+
+/* results */
+
+// Only finished lessons are recorded, so a short burst then esc can't set a best.
+function record(name, r) {
+  const prev = saved.results[name];
+  saved.results[name] = { last: r, best: !prev || r.cpm > prev.best.cpm ? r : prev.best };
+  save();
+  return !prev ? "first result"
+    : r.cpm > prev.best.cpm ? `new best (was ${prev.best.cpm} cpm)`
+    : fmt(prev.best);
+}
+
+function finish(done) {
+  clearInterval(tick);
+  S.t1 = performance.now();
+  want(null);
+  const { secs, cps, ratio } = stats();
+  const name = LESSONS[S.i].name;
+  const line = text => Object.assign(el("dd", text), { className: "muted", style: "grid-column: 1 / -1" });
+  $("r-title").textContent = `${S.i + 1}. ${name}`;
+  if (secs < 1) {
+    $("stats").replaceChildren(line("You haven't done enough to get a good benchmark."));
+  } else {
+    const cpm = Math.round(cps * 60);
+    const rows = [
+      ["elapsed", clock(secs)],
+      ["characters", S.hits],
+      ["misses", S.misses],
+      ["accuracy", ratio.toFixed(2) + "%"],
+      ["speed", `${cpm} cpm · ${Math.round(cps * 12)} wpm`],
+    ];
+    if (done) rows.push(["best", record(name, { cpm, acc: Math.round(ratio * 100) / 100 })]);
+    $("stats").replaceChildren(...rows.flatMap(([k, v]) => [el("dt", k), el("dd", v)]));
+    if (!done) $("stats").append(line("Lesson not finished, so this run isn't saved."));
+  }
+  show("results");
+}
+
+function resultsKey(e) {
+  if (e.key === "Enter") start(S.i);
+  else if (e.key === "Escape") showMenu();
+  else return;
+  e.preventDefault();
+}
+
+/* start */
+
+window.addEventListener("keydown", e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+  ({ menu: menuKey, lesson: lessonKey, results: resultsKey })[screen](e);
+});
+
+buildKeyboard();
+buildMenu();
+showMenu();
+</script>
+</body>
+</html>
