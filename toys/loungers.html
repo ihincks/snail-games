@@ -19,8 +19,12 @@
 //=============================== setup =====================================
 const W = 900, H = 700;
 const cvs = document.getElementById('c');
-const ctx = cvs.getContext('2d');
+const mainCtx = cvs.getContext('2d');
+// `ctx` is swapped to an offscreen context while a sprite is being painted
+let ctx = mainCtx;
 let scale = 1, offX = 0, offY = 0;
+let pxs = 1;                 // device pixels per game unit
+const sprites = new Map();   // pre-rendered art, rebuilt whenever pxs changes
 
 function resize(){
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -31,10 +35,32 @@ function resize(){
   cvs.style.width = dw + 'px'; cvs.style.height = dh + 'px';
   cvs.style.left = offX + 'px'; cvs.style.top = offY + 'px';
   cvs.width = Math.round(dw * dpr); cvs.height = Math.round(dh * dpr);
-  ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
+  mainCtx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
+  if (dpr * scale !== pxs){ pxs = dpr * scale; sprites.clear(); }
 }
 window.addEventListener('resize', resize);
 resize();
+
+// paint something once into an offscreen canvas at device resolution and reuse
+// it. w,h is the sprite's size in game units; (ox,oy) is where the anchor sits.
+function sprite(key, w, h, ox, oy, paint){
+  let s = sprites.get(key);
+  if (!s){
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.ceil(w * pxs));
+    c.height = Math.max(1, Math.ceil(h * pxs));
+    const prev = ctx;
+    ctx = c.getContext('2d');
+    ctx.setTransform(pxs, 0, 0, pxs, ox * pxs, oy * pxs);
+    try { paint(); } finally { ctx = prev; }
+    s = { c, w: c.width / pxs, h: c.height / pxs, ox, oy };
+    sprites.set(key, s);
+  }
+  return s;
+}
+function blit(s, x, y){ ctx.drawImage(s.c, x - s.ox, y - s.oy, s.w, s.h); }
+// shadowBlur is in device pixels; this is how far it can reach, in game units
+const blurPad = blur => blur * 1.6 / pxs + 2;
 
 const clamp = (v,a,b) => v < a ? a : v > b ? b : v;
 const rand = (a,b) => a + Math.random() * (b - a);
@@ -64,12 +90,18 @@ function tone(freq, dur, type, vol, slideTo){
   o.connect(g); g.connect(c.destination);
   o.start(t); o.stop(t + dur + 0.03);
 }
+const noiseBufs = new Map();
 function crunch(dur, vol){
   const c = actx(); if (!c || A.muted) return;
-  const n = Math.floor(c.sampleRate * dur);
-  const buf = c.createBuffer(1, n, c.sampleRate);
-  const d = buf.getChannelData(0);
-  for (let i = 0; i < n; i++) d[i] = (Math.random()*2-1) * (1 - i/n);
+  // one decaying noise burst per duration, generated once and replayed
+  let buf = noiseBufs.get(dur);
+  if (!buf){
+    const n = Math.floor(c.sampleRate * dur);
+    buf = c.createBuffer(1, n, c.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random()*2-1) * (1 - i/n);
+    noiseBufs.set(dur, buf);
+  }
   const src = c.createBufferSource(); src.buffer = buf;
   const f = c.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1400; f.Q.value = 0.8;
   const g = c.createGain(); g.gain.value = vol == null ? 0.05 : vol;
@@ -903,17 +935,27 @@ function drawLashes(x, y, s, dir){
   }
 }
 
+// just the blurred halo a circle of radius r would cast (the circle itself is
+// pushed out of frame with a shadow offset, so only its shadow lands)
+function glowSprite(col, r, blur){
+  const p = r + blurPad(blur), far = 4096;
+  return sprite('glow' + col + r + ':' + blur, p*2, p*2, p, p, () => {
+    ctx.shadowColor = col; ctx.shadowBlur = blur; ctx.shadowOffsetX = far * pxs;
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(-far, 0, r, 0, TAU); ctx.fill();
+  });
+}
+
 // a curled-up lizard: this is the ball
 function drawCurled(x, y, r, ty, rot, blink){
   const pal = lizPal(ty), glow = ty.glow, fem = ty.fem;
+  if (glow) blit(glowSprite(glow, r, 15), x, y);
   ctx.save();
   ctx.translate(x, y); ctx.rotate(rot);
-  if (glow){ ctx.shadowColor = glow; ctx.shadowBlur = 15; }
   const g = ctx.createRadialGradient(-r*0.3, -r*0.35, r*0.2, 0, 0, r);
   g.addColorStop(0, pal.L); g.addColorStop(0.55, pal.G); g.addColorStop(1, pal.d);
   ctx.fillStyle = g;
   ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fill();
-  ctx.shadowBlur = 0;
 
   // tail curled around the body
   ctx.strokeStyle = pal.g; ctx.lineWidth = r*0.3; ctx.lineCap = 'round';
@@ -1826,16 +1868,21 @@ function drawSnakes(){
   }
 }
 function drawVenom(){
+  if (!venom.length) return;
+  const p = 6.2 + blurPad(10);
+  const spr = sprite('venom', p*2, p*2, p, p, () => {
+    ctx.shadowColor = '#9ef01a'; ctx.shadowBlur = 10;
+    ctx.fillStyle = '#9ef01a';
+    ctx.beginPath(); ctx.ellipse(0, 0, 4.4, 6.2, 0, 0, TAU); ctx.fill();
+  });
+  ctx.fillStyle = 'rgba(255,255,255,.6)';
   for (const v of venom){
     ctx.save();
     ctx.translate(v.x, v.y);
-    ctx.shadowColor = '#9ef01a'; ctx.shadowBlur = 10;
-    ctx.fillStyle = '#9ef01a';
-    ctx.beginPath(); ctx.ellipse(0, 0, 4.4, 6.2, Math.atan2(v.vy, v.vx) - Math.PI/2, 0, TAU); ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.fillStyle = 'rgba(255,255,255,.6)';
-    ctx.beginPath(); ctx.arc(-1.2, -1.8, 1.3, 0, TAU); ctx.fill();
+    ctx.rotate(Math.atan2(v.vy, v.vx) - Math.PI/2);
+    blit(spr, 0, 0);
     ctx.restore();
+    ctx.beginPath(); ctx.arc(v.x - 1.2, v.y - 1.8, 1.3, 0, TAU); ctx.fill();
   }
 }
 
@@ -2487,12 +2534,11 @@ function drawWater(){
 function drawBubbles(){
   if (!bubbles.length) return;
   ctx.save();
+  ctx.strokeStyle = 'rgba(210,246,255,.9)'; ctx.lineWidth = 1.1;
+  ctx.fillStyle = 'rgba(255,255,255,.35)';
   for (const u of bubbles){
-    const a = clamp(u.life, 0, 1) * 0.75;
-    ctx.globalAlpha = a;
-    ctx.strokeStyle = 'rgba(210,246,255,.9)'; ctx.lineWidth = 1.1;
+    ctx.globalAlpha = clamp(u.life, 0, 1) * 0.75;
     ctx.beginPath(); ctx.arc(u.x, u.y, u.r, 0, TAU); ctx.stroke();
-    ctx.fillStyle = 'rgba(255,255,255,.35)';
     ctx.beginPath(); ctx.arc(u.x - u.r*0.3, u.y - u.r*0.3, u.r*0.34, 0, TAU); ctx.fill();
   }
   ctx.restore();
@@ -2515,14 +2561,12 @@ function drawDivers(){
   }
 }
 
-function drawBricks(){
-  for (const b of bricks){
-    if (!b.alive) continue;
-    const t = b.tier;
-    const wob = Math.sin(time*2 + b.wig) * 0.6;
-    ctx.save();
-    ctx.translate(b.x, b.y + wob);
-
+// the static look of a brick (body, gloss, cracks, rim) for a given tier and
+// damage. animated bits are layered on top live.
+function brickSprite(b){
+  const t = b.tier;
+  const key = 'brick' + b.ch + b.hp + '/' + b.max + ':' + b.w + 'x' + b.h;
+  return sprite(key, b.w + 2, b.h + 2, 1, 1, () => {
     if (t.solid){
       ctx.fillStyle = '#26302b';
       roundRect(0, 0, b.w, b.h, 3); ctx.fill();
@@ -2533,9 +2577,8 @@ function drawBricks(){
       }
       ctx.strokeStyle = '#3d4a43'; ctx.lineWidth = 1;
       roundRect(0.5, 0.5, b.w-1, b.h-1, 3); ctx.stroke();
-      ctx.restore(); continue;
+      return;
     }
-
     const dmg = 1 - (b.hp / b.max);
     const g = ctx.createLinearGradient(0, 0, 0, b.h);
     g.addColorStop(0, t.c1); g.addColorStop(1, t.c2);
@@ -2560,44 +2603,57 @@ function drawBricks(){
         ctx.stroke();
       }
     }
+    ctx.strokeStyle = 'rgba(0,0,0,.28)'; ctx.lineWidth = 1;
+    roundRect(0.5, 0.5, b.w-1, b.h-1, 4); ctx.stroke();
+  });
+}
+
+function drawBricks(){
+  for (const b of bricks){
+    if (!b.alive) continue;
+    const y = b.y + Math.sin(time*2 + b.wig) * 0.6;
+    blit(brickSprite(b), b.x, y);
+    if (b.tier.solid) continue;
+
     if (b.ch === 'C'){
       // coral polyps, waving in whatever current there is
       ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+      ctx.beginPath();
       for (let i = 0; i < 3; i++){
-        const px = b.w*(0.25 + i*0.25), sway = Math.sin(time*2.4 + b.wig + i)*1.6;
-        ctx.beginPath();
-        ctx.moveTo(px, b.h - 2);
-        ctx.quadraticCurveTo(px + sway, b.h*0.5, px + sway*1.6, 2.5);
-        ctx.stroke();
+        const px = b.x + b.w*(0.25 + i*0.25), sway = Math.sin(time*2.4 + b.wig + i)*1.6;
+        ctx.moveTo(px, y + b.h - 2);
+        ctx.quadraticCurveTo(px + sway, y + b.h*0.5, px + sway*1.6, y + 2.5);
       }
+      ctx.stroke();
       ctx.fillStyle = 'rgba(255,255,255,.55)';
+      ctx.beginPath();
       for (let i = 0; i < 3; i++){
-        const px = b.w*(0.25 + i*0.25) + Math.sin(time*2.4 + b.wig + i)*2.4;
-        ctx.beginPath(); ctx.arc(px, 2.5, 1.5, 0, TAU); ctx.fill();
+        const px = b.x + b.w*(0.25 + i*0.25) + Math.sin(time*2.4 + b.wig + i)*2.4;
+        ctx.moveTo(px + 1.5, y + 2.5);
+        ctx.arc(px, y + 2.5, 1.5, 0, TAU);
       }
+      ctx.fill();
     }
     if (b.ch === 'S'){
+      const cx = b.x + b.w/2, cy = y + b.h/2;
       const pulse = 2.6 + Math.sin(time*7 + b.wig)*0.8;
       ctx.fillStyle = 'rgba(255,255,255,.9)';
-      ctx.beginPath(); ctx.arc(b.w/2, b.h/2, pulse, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx, cy, pulse, 0, TAU); ctx.fill();
       ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1.2;
+      ctx.beginPath();
       for (let i = 0; i < 6; i++){
         const a = i/6*TAU + time;
-        ctx.beginPath();
-        ctx.moveTo(b.w/2 + Math.cos(a)*4.5, b.h/2 + Math.sin(a)*4.5);
-        ctx.lineTo(b.w/2 + Math.cos(a)*6.5, b.h/2 + Math.sin(a)*6.5);
-        ctx.stroke();
+        ctx.moveTo(cx + Math.cos(a)*4.5, cy + Math.sin(a)*4.5);
+        ctx.lineTo(cx + Math.cos(a)*6.5, cy + Math.sin(a)*6.5);
       }
+      ctx.stroke();
     }
-    ctx.strokeStyle = 'rgba(0,0,0,.28)'; ctx.lineWidth = 1;
-    roundRect(0.5, 0.5, b.w-1, b.h-1, 4); ctx.stroke();
-
     if (b.flash > 0){
       ctx.fillStyle = 'rgba(255,255,255,' + (b.flash*0.75) + ')';
-      roundRect(0, 0, b.w, b.h, 4); ctx.fill();
+      roundRect(b.x, y, b.w, b.h, 4); ctx.fill();
     }
-    ctx.restore();
   }
+  ctx.lineCap = 'butt';
 }
 
 function drawLizardBall(x, y, r, rot, ty, blink){
@@ -2841,10 +2897,9 @@ function drawPaddle(){
 // every parcel is the same sealed cricket box. good or rotten, you find out
 // when it lands on the lounger — so no drop is ever a free decision.
 function drawDrops(){
-  for (const d of drops){
-    ctx.save();
-    ctx.translate(d.x, d.y + Math.sin(d.bob)*2);
-    ctx.rotate(Math.sin(d.rot)*0.28);
+  if (!drops.length) return;
+  const p = 13 + blurPad(13);
+  const spr = sprite('crate', p*2, p*2, p, p, () => {
     ctx.shadowColor = 'rgba(214,190,138,.75)'; ctx.shadowBlur = 13;
     const g = ctx.createLinearGradient(0, -13, 0, 13);
     g.addColorStop(0, '#e7d2a2'); g.addColorStop(1, '#b7975e');
@@ -2863,20 +2918,31 @@ function drawDrops(){
     ctx.font = 'bold 15px system-ui,sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText('?', 0, 1);
+  });
+  for (const d of drops){
+    ctx.save();
+    ctx.translate(d.x, d.y + Math.sin(d.bob)*2);
+    ctx.rotate(Math.sin(d.rot)*0.28);
+    blit(spr, 0, 0);
     ctx.restore();
   }
 }
 
 function drawParts(){
+  if (!parts.length && !confetti.length) return;
+  // one transform snapshot instead of a save/restore per particle
+  const m = ctx.getTransform();
   for (const p of parts){
-    const a = clamp(p.life / p.max, 0, 1);
-    ctx.save();
-    ctx.globalAlpha = a;
-    ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+    ctx.globalAlpha = clamp(p.life / p.max, 0, 1);
     ctx.fillStyle = p.col;
     if (p.shape === 'scale'){
-      ctx.beginPath(); ctx.arc(0, 0, p.size, 0, TAU); ctx.fill();
-    } else if (p.shape === 'heart'){
+      // round, so rotation doesn't matter
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, TAU); ctx.fill();
+      continue;
+    }
+    ctx.setTransform(m);
+    ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+    if (p.shape === 'heart'){
       const z = p.size;
       ctx.beginPath();
       ctx.arc(-z*0.5, -z*0.3, z*0.6, 0, TAU);
@@ -2888,16 +2954,16 @@ function drawParts(){
       ctx.moveTo(-p.size, -p.size); ctx.lineTo(p.size, -p.size*0.3); ctx.lineTo(0, p.size);
       ctx.closePath(); ctx.fill();
     }
-    ctx.restore();
+    ctx.setTransform(m);
   }
   for (const q of confetti){
-    ctx.save();
     ctx.globalAlpha = clamp(q.life, 0, 1);
     ctx.translate(q.x, q.y); ctx.rotate(q.rot);
     ctx.fillStyle = q.col;
     ctx.fillRect(-q.size/2, -q.size/2, q.size, q.size*1.7);
-    ctx.restore();
+    ctx.setTransform(m);
   }
+  ctx.globalAlpha = 1;
 }
 
 function drawHUD(){
@@ -3243,12 +3309,14 @@ function draw(){
   drawBubbles();
 
   // lasers
-  for (const L of lasers){
-    ctx.save();
-    ctx.shadowColor = '#ff9f43'; ctx.shadowBlur = 10;
-    ctx.fillStyle = '#ffd79a';
-    ctx.fillRect(L.x - 1.6, L.y, 3.2, 14);
-    ctx.restore();
+  if (lasers.length){
+    const p = blurPad(10);
+    const spr = sprite('laser', 3.2 + p*2, 14 + p*2, 1.6 + p, p, () => {
+      ctx.shadowColor = '#ff9f43'; ctx.shadowBlur = 10;
+      ctx.fillStyle = '#ffd79a';
+      ctx.fillRect(-1.6, 0, 3.2, 14);
+    });
+    for (const L of lasers) blit(spr, L.x, L.y);
   }
 
   // ball trails
