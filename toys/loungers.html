@@ -1,0 +1,3390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Lizard Loungers — Jailbreak</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#05100c;}
+  body{font:14px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;}
+  canvas{position:absolute;display:block;image-rendering:auto;touch-action:none;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+'use strict';
+
+//=============================== setup =====================================
+const W = 900, H = 700;
+const cvs = document.getElementById('c');
+const ctx = cvs.getContext('2d');
+let scale = 1, offX = 0, offY = 0;
+
+function resize(){
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const vw = window.innerWidth, vh = window.innerHeight;
+  scale = Math.min(vw / W, vh / H);
+  const dw = W * scale, dh = H * scale;
+  offX = (vw - dw) / 2; offY = (vh - dh) / 2;
+  cvs.style.width = dw + 'px'; cvs.style.height = dh + 'px';
+  cvs.style.left = offX + 'px'; cvs.style.top = offY + 'px';
+  cvs.width = Math.round(dw * dpr); cvs.height = Math.round(dh * dpr);
+  ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+const clamp = (v,a,b) => v < a ? a : v > b ? b : v;
+const rand = (a,b) => a + Math.random() * (b - a);
+const pick = a => a[(Math.random() * a.length) | 0];
+const TAU = Math.PI * 2;
+
+//=============================== audio =====================================
+const A = { ctx: null, muted: false };
+function actx(){
+  if (!A.ctx){
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) A.ctx = new AC();
+  }
+  if (A.ctx && A.ctx.state === 'suspended') A.ctx.resume();
+  return A.ctx;
+}
+function tone(freq, dur, type, vol, slideTo){
+  const c = actx(); if (!c || A.muted) return;
+  const t = c.currentTime;
+  const o = c.createOscillator(), g = c.createGain();
+  o.type = type || 'square';
+  o.frequency.setValueAtTime(freq, t);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t + dur);
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(vol == null ? 0.05 : vol, t + 0.006);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(c.destination);
+  o.start(t); o.stop(t + dur + 0.03);
+}
+function crunch(dur, vol){
+  const c = actx(); if (!c || A.muted) return;
+  const n = Math.floor(c.sampleRate * dur);
+  const buf = c.createBuffer(1, n, c.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random()*2-1) * (1 - i/n);
+  const src = c.createBufferSource(); src.buffer = buf;
+  const f = c.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1400; f.Q.value = 0.8;
+  const g = c.createGain(); g.gain.value = vol == null ? 0.05 : vol;
+  src.connect(f); f.connect(g); g.connect(c.destination); src.start();
+}
+function melody(notes, gap, type, vol){
+  notes.forEach((f, i) => setTimeout(() => tone(f, gap*1.6, type||'triangle', vol==null?0.055:vol), i*gap*1000));
+}
+const sfx = {
+  wall(){ tone(300, 0.05, 'square', 0.035); },
+  paddle(){ tone(200, 0.08, 'square', 0.05, 340); },
+  brick(tier){ tone(360 + tier*130, 0.07, 'square', 0.045, 240 + tier*90); crunch(0.07, 0.035); },
+  shatter(){ crunch(0.16, 0.06); tone(900, 0.1, 'triangle', 0.03, 300); },
+  good(){ melody([523,659,784,1047], 0.06); },
+  bad(){ melody([400,320,250], 0.08, 'sawtooth', 0.05); },
+  laser(){ tone(1200, 0.05, 'sawtooth', 0.028, 500); },
+  die(){ melody([440,349,262,196], 0.11, 'sawtooth', 0.06); },
+  clear(){ melody([523,659,784,1047,1319,1047,1319,1568], 0.085); },
+  over(){ melody([392,330,262,196,147], 0.16, 'sawtooth', 0.06); },
+  serve(){ tone(660, 0.07, 'triangle', 0.04, 990); },
+  splash(){ crunch(0.13, 0.03); tone(520, 0.13, 'sine', 0.022, 150); },
+  bubble(){ tone(rand(720,1120), 0.06, 'sine', 0.016, rand(1300,1800)); },
+  boom(){ crunch(0.32, 0.075); tone(150, 0.34, 'sawtooth', 0.055, 38); tone(72, 0.42, 'square', 0.04, 28); },
+  hifive(){ melody([784,1047,1319], 0.05, 'triangle', 0.05); },
+  tick(hot){ tone(hot ? 1180 : 820, 0.045, 'square', hot ? 0.045 : 0.026); },
+  sundown(){ melody([294,247,196,165,123,98], 0.19, 'sawtooth', 0.062); }
+};
+
+//=============================== levels ====================================
+// 13 chars wide. 1=glass 2=stone 3=steel C=coral X=bars(indestructible) S=sun-brick(drops)
+// water = y of the surface (omit for a dry block), tide = how far the surface breathes
+const LEVELS = [
+  { name:'HOLDING PEN', map:[
+    ".11111111111.",
+    ".11111111111.",
+    ".22222222222.",
+    ".....S.S....." ]},
+
+  { name:'THE PYRAMID', map:[
+    "......2......",
+    ".....222.....",
+    "....23332....",
+    "...2233322...",
+    "..2223S3222..",
+    ".22233333222." ]},
+
+  { name:'THE SHALLOW END', water:472, map:[
+    "CC111111111CC",
+    "C11111111111C",
+    ".11111111111.",
+    "....S...S...." ]},
+
+  { name:'BARS & BASKING', map:[
+    "2X2X2X2X2X2X2",
+    "1111111111111",
+    "S11111111111S",
+    "3333333333333",
+    ".2.2.2.2.2.2." ]},
+
+  { name:'TIDE POOL', water:424, tide:104, map:[
+    "X.X.X.X.X.X.X",
+    ".11111111111.",
+    ".1S1111111S1.",
+    ".22222222222.",
+    "..C.C.C.C.C.." ]},
+
+  { name:'CHECKERBOARD YARD', map:[
+    "1.1.1.1.1.1.1",
+    ".3.3.3.3.3.3.",
+    "1.1.1.1.1.1.1",
+    ".2.2.2.S.2.2.",
+    "1.1.1.1.1.1.1" ]},
+
+  { name:'CORAL REEF', water:302, map:[
+    ".C.C.C.C.C.C.",
+    "CC2CC2CC2CC2C",
+    "1111111111111",
+    "33S33333S3333",
+    "..CC.....CC.." ]},
+
+  { name:'THE VAULT', map:[
+    "XX111111111XX",
+    "X22222222222X",
+    "1133333333311",
+    "113SS333SS311",
+    "1133333333311",
+    "X22222222222X" ]},
+
+  { name:'KELP FOREST', water:186, map:[
+    "X11111X11111X",
+    "X1C111X111C1X",
+    "X33333X33333X",
+    "X1S111X111S1X",
+    "CC2222C2222CC" ]},
+
+  { name:'DOUBLE TROUBLE', map:[
+    ".22.......22.",
+    ".2S2.....2S2.",
+    ".22.......22.",
+    ".............",
+    "..3.......3..",
+    "...3.....3...",
+    "....33333...." ]},
+
+  { name:'SHIPWRECK', water:246, map:[
+    "XX2..........",
+    ".XX22........",
+    "..XX3S3......",
+    "...XX3333....",
+    "....XX333333.",
+    ".....CCCCCCCC" ]},
+
+  { name:'THE RIBS', map:[
+    "3.3.3.3.3.3.3",
+    "1111111111111",
+    "3.3.3.S.3.3.3",
+    "1111111111111",
+    "2.2.2.2.2.2.2" ]},
+
+  { name:'SNORKEL SAFARI', water:342, tide:62, map:[
+    ".2.........2.",
+    ".2CC.....CC2.",
+    "..1S1...1S1..",
+    "...3333333...",
+    "....CCCCC...." ]},
+
+  { name:'THE DEEP END', water:62, map:[
+    "CCCCCCCCCCCCC",
+    "C33333333333C",
+    "C1S1111111S1C",
+    "C11111111111C",
+    ".CC2222222CC.",
+    "...C.C.C.C..." ]},
+
+  { name:'THE SPIRAL', map:[
+    "2222222222222",
+    "2...........2",
+    "2.111111111.2",
+    "2.1.......S.2",
+    "2.1.33333.1.2",
+    "2.111111111.2" ]},
+
+  { name:'THE BLUE HOLE', water:62, tide:46, map:[
+    "......X......",
+    ".....X1X.....",
+    "....X111X....",
+    "...X11S11X...",
+    "..X1133311X..",
+    ".CC1111111CC." ]}
+];
+function levelDef(){ return LEVELS[(level - 1) % LEVELS.length]; }
+
+// maps are authored 13 wide, then each cell splits into SUB x SUB smaller blocks
+const SUB = 2;
+const MAPW = 13;
+const COLS = MAPW * SUB;
+const FIELD_X = 42, FIELD_W = W - FIELD_X*2;
+const BW = FIELD_W / COLS, BH = 15, BRICK_TOP = 118;
+
+const TIER = {
+  '1': { hp:1, c1:'#bfe9ff', c2:'#6fb8de', pts:10 },
+  '2': { hp:2, c1:'#ffd79a', c2:'#c98a3c', pts:20 },
+  '3': { hp:3, c1:'#cfd8dd', c2:'#7d8b94', pts:35 },
+  'C': { hp:2, c1:'#ffb3c7', c2:'#cf4f7c', pts:25, coral:true },
+  'S': { hp:2, c1:'#ffe97a', c2:'#e0a21c', pts:30, drop:true },
+  'X': { hp:Infinity, c1:'#5a6b62', c2:'#2e3a34', pts:0, solid:true }
+};
+
+//=============================== facts =====================================
+// what the lizards read to each other between cell blocks. 300 from the water,
+// 300 from the sun-warmed rocks, drawn at random.
+const SEA_FACTS = [
+"The blue whale is the largest animal known to have lived, and its heart alone can weigh as much as a small car.",
+"A blue whale calf can put on around 90 kg a day drinking its mother's milk.",
+"Sperm whales make the loudest sounds of any animal: clicks that carry for many kilometres.",
+"Sperm whales sleep upright, hanging vertically in the water in small drifting groups.",
+"A sperm whale's huge forehead is full of spermaceti, a waxy oil that helps focus its sonar.",
+"Humpback whales sing long structured songs, and every whale in a population updates the song together.",
+"Humpbacks blow spiral curtains of bubbles to corral herring into a tight ball before lunging through it.",
+"Gray whales make one of the longest migrations of any mammal, up to roughly 20,000 km a year.",
+"Bowhead whales can live more than 200 years, the longest known lifespan of any mammal.",
+"A narwhal's tusk is really an overgrown left front tooth, packed with millions of nerve endings.",
+"Beluga whales can change the shape of the fatty melon on their forehead to aim their calls.",
+"Orcas live in matrilines led by old females, and different pods speak in different dialects.",
+"Right whales were named because whalers thought them the right whale to kill: they float when dead.",
+"Blue whale song has dropped in pitch over recent decades, and nobody is certain why.",
+"Whale falls feed deep-sea communities for decades after a carcass sinks.",
+"Whale faeces fertilise surface waters with iron and nitrogen, feeding the plankton that feed the whales.",
+"Dolphins can stay awake for days by sleeping one brain hemisphere at a time.",
+"Bottlenose dolphins recognise themselves in mirrors, one of very few animals that do.",
+"Dolphins have signature whistles that work rather like names.",
+"Some dolphins hunt by stunning fish with a sharp burst of sound.",
+"Spinner dolphins really do spin, leaping and rotating several times in one jump.",
+"River dolphins in the Amazon are pink, and the males get pinker with age and scarring.",
+"The vaquita porpoise is the most endangered marine mammal, with only a handful left.",
+"Dolphins in Shark Bay carry sponges on their beaks to protect them while rooting through rubble.",
+"Great white sharks can leap clear of the water when ambushing seals from below.",
+"Sharks have skeletons of cartilage, not bone, which keeps them light.",
+"Shark skin is covered in tiny tooth-like denticles that reduce drag as they swim.",
+"A shark may go through tens of thousands of teeth in its lifetime, replacing them in rows.",
+"Greenland sharks can live for centuries, making them the longest-lived vertebrates known.",
+"The whale shark is the largest fish alive, and it eats plankton.",
+"Every whale shark has a unique pattern of spots, used like a fingerprint by researchers.",
+"Basking sharks swim with their mouths wide open, filtering plankton from the water.",
+"Hammerhead sharks have widely spaced eyes that give them superb binocular vision.",
+"Sharks sense the faint electric fields of hidden prey using pores called ampullae of Lorenzini.",
+"Thresher sharks stun prey with a whip-crack of their enormous tail.",
+"Cookiecutter sharks bite neat round plugs of flesh out of much larger animals.",
+"The goblin shark can shoot its jaws forward out of its head to grab prey.",
+"Frilled sharks look almost unchanged from their ancient relatives and live in deep water.",
+"Sand tiger shark embryos eat their siblings inside the womb.",
+"Zebra sharks in captivity have reproduced without any male at all.",
+"Wobbegong sharks are flattened ambush predators fringed with camouflaging skin flaps.",
+"Nurse sharks can pump water over their gills while resting motionless on the bottom.",
+"Many sharks must keep swimming to breathe, a method called ram ventilation.",
+"Manta rays have the largest brains of any fish and appear to recognise themselves in mirrors.",
+"Manta rays can have wingspans of seven metres and leap right out of the sea.",
+"Electric rays can deliver shocks strong enough to knock down an adult.",
+"Stingray barbs are serrated and coated in venom, used only in defence.",
+"Sawfish use their toothed rostrum to slash through schools of fish.",
+"Skates lay tough egg cases that wash ashore as mermaid's purses.",
+"Chimaeras, relatives of sharks, are often called ghost sharks and haunt deep slopes.",
+"Coelacanths were thought extinct for 66 million years until one turned up in a South African market in 1938.",
+"Lungfish and coelacanths are closer relatives of ours than they are of most fish.",
+"Ocean sunfish can weigh over two tonnes and start life as a larva a few millimetres long.",
+"Flying fish glide above the waves for dozens of metres on enlarged pectoral fins.",
+"Anglerfish dangle a glowing lure grown from a modified fin spine.",
+"In some anglerfish the male is tiny and fuses permanently to the female's body.",
+"The barreleye fish has a transparent head and tubular eyes that look upward.",
+"Hatchetfish carry rows of belly lights that erase their silhouette from below.",
+"Mudskippers can breathe through their skin and hop around on mudflats for hours.",
+"Clownfish are all born male, and the dominant one becomes female.",
+"Clownfish coat themselves in mucus so anemone stingers ignore them.",
+"Wrasse can change sex, and the largest female may become the male when he disappears.",
+"Cleaner wrasse run cleaning stations and pass a mark test suggesting self-recognition.",
+"Parrotfish grind up coral and excrete the sand that builds tropical beaches.",
+"Some parrotfish sleep inside a cocoon of mucus that may hide their scent from predators.",
+"Seahorses are the only animals where the male becomes pregnant and gives birth.",
+"Seahorses have no stomach, so they must eat almost constantly.",
+"Leafy seadragons are so fringed with fake seaweed that they vanish among real weed.",
+"Pufferfish inflate by swallowing water, not air.",
+"Pufferfish carry tetrodotoxin, hundreds of times more poisonous than cyanide.",
+"Tiny male pufferfish in Japan build enormous geometric circles in the sand to attract mates.",
+"Stonefish are the most venomous fish known and look exactly like a rock.",
+"Lionfish are beautiful, venomous, and a serious invader in the Atlantic.",
+"Remoras hitch rides on sharks and whales using a suction disc made from a modified fin.",
+"Sailfish are among the fastest fish, sprinting in short bursts to slash at bait balls.",
+"Swordfish warm their eyes and brain with a special muscle to keep their vision sharp in cold water.",
+"Tuna are warm-bodied fish, holding their core well above the surrounding sea.",
+"Bluefin tuna cross entire oceans and return to the same spawning grounds.",
+"Atlantic salmon can find their home river by smell after years at sea.",
+"Eels from Europe and North America all spawn in the Sargasso Sea.",
+"Baby eels are transparent leaf-shaped larvae that drift for months before becoming glass eels.",
+"Herring may communicate by releasing bursts of bubbles from their swim bladders.",
+"Sardine runs off South Africa are among the largest animal migrations on Earth.",
+"Cod were once so numerous off Newfoundland that crews described slowing the boats.",
+"Icefish in the Southern Ocean have clear blood with no red pigment and antifreeze proteins instead.",
+"Some deep-sea fish have black skin that reflects almost no light at all.",
+"Lanternfish are probably the most abundant vertebrates on the planet.",
+"Grenadiers and rattails dominate the deep seafloor and tap out sounds with their swim bladders.",
+"Hagfish tie themselves in knots and can fill a bucket with slime in seconds.",
+"Lampreys are jawless, ancient, and rasp their way into the flesh of other fish.",
+"Giant squid have eyes the size of dinner plates, the largest in the animal kingdom.",
+"The colossal squid is heavier than the giant squid and carries swivelling hooks on its arms.",
+"A giant squid was not filmed alive in the deep until 2012.",
+"Octopuses have three hearts and blue, copper-based blood.",
+"Two thirds of an octopus's neurons are in its arms, which can act semi-independently.",
+"Octopuses can taste with their suckers.",
+"Octopuses change colour and texture in an instant despite being colour-blind.",
+"Mimic octopuses impersonate flatfish, lionfish and sea snakes.",
+"The coconut octopus carries shells around and assembles them into shelter.",
+"Blue-ringed octopuses are small, gentle-looking and carry enough venom to kill a person.",
+"Female octopuses often brood their eggs without eating and die soon after they hatch.",
+"One deep-sea octopus was observed brooding her eggs for more than four years.",
+"Cuttlefish hypnotise prey with waves of colour rippling down their bodies.",
+"Cuttlefish have W-shaped pupils and can see the polarisation of light.",
+"Male cuttlefish can display courtship colours on one side and camouflage on the other.",
+"Nautiluses have survived largely unchanged for hundreds of millions of years.",
+"Squid swim by jetting water and can shoot themselves clear of the surface.",
+"Humboldt squid hunt in coordinated packs and flash red and white while doing it.",
+"Vampire squid live in oxygen-poor water and eat mostly marine snow, not blood.",
+"Bobtail squid keep glowing bacteria in a special organ and use the light to hide their shadow.",
+"Cephalopods edit their own RNA on the fly, perhaps to cope with changing temperatures.",
+"Horseshoe crabs are not crabs, and their blue blood is used to test medicines for contamination.",
+"Mantis shrimp strike with the acceleration of a bullet and can boil the water around their club.",
+"Some mantis shrimp have twelve or more types of colour receptor to our three.",
+"Pistol shrimp snap a claw so fast the collapsing bubble flashes light and stuns prey.",
+"Snapping shrimp colonies are so loud they once confused wartime submarine sonar.",
+"Coconut crabs are the largest land arthropods and can crack a coconut.",
+"Christmas Island red crabs migrate in their millions, closing roads on the way.",
+"Fiddler crab males wave one oversized claw to signal from the mouth of a burrow.",
+"Decorator crabs glue sponges and anemones onto their shells as camouflage.",
+"Japanese spider crabs can span nearly four metres from claw to claw.",
+"Hermit crabs queue up to trade shells in size order when a new one becomes available.",
+"Krill swarms can stretch for kilometres and are visible from space.",
+"Antarctic krill are the keystone of the Southern Ocean, feeding whales, seals and penguins.",
+"Copepods are probably the most abundant animals on Earth.",
+"A copepod can accelerate faster relative to its size than almost any other animal.",
+"Barnacles are crustaceans that cement themselves headfirst to rock and kick food into their mouths.",
+"Barnacles have, relative to body size, one of the longest reproductive organs in the animal kingdom.",
+"Sea spiders have no lungs and absorb oxygen through their legs, pumping blood with their guts.",
+"Giant isopods are deep-sea relatives of woodlice and can go years between meals.",
+"Giant clams can live over a century and farm algae inside their own flesh.",
+"Scallops have dozens of tiny eyes along the edge of their shell, each with a mirror instead of a lens.",
+"Scallops swim by clapping their shells together.",
+"Mussels make byssal threads, a natural underwater glue researchers try to copy.",
+"Oysters change the sex they reproduce as, sometimes more than once.",
+"A single oyster can filter around 200 litres of water a day.",
+"Abalone shell is made of layered aragonite tiles that make it far tougher than pure mineral.",
+"Cone snails fire harpoon-tipped teeth loaded with venom; some of that venom became a painkiller.",
+"Sea butterflies are swimming snails with wing-like feet and paper-thin shells.",
+"Nudibranchs steal stinging cells from their prey and reuse them in their own skin.",
+"Some sea slugs eat algae and keep the chloroplasts alive, running on sunlight.",
+"The blue dragon sea slug floats upside down and eats Portuguese man o' war.",
+"Limpets have teeth reinforced with goethite, among the strongest natural materials known.",
+"Shipworms are clams that bore through wood and once sank whole fleets.",
+"Sea urchins walk on tube feet and scrape algae with a five-toothed mouth called Aristotle's lantern.",
+"Some sea urchins hold shell fragments over themselves like parasols.",
+"Purple sea urchin grazing can turn a kelp forest into a barren in a single season.",
+"Sea otters eat urchins and so keep kelp forests standing; they are a classic keystone species.",
+"Sea otters have the densest fur of any animal, up to a million hairs per square inch.",
+"Sea otters hold hands in rafts and keep a favourite rock in a pouch of skin.",
+"Starfish can regrow lost arms, and a few species can rebuild a whole body from one.",
+"Starfish push their stomachs out through their mouths to digest prey in place.",
+"Crown-of-thorns starfish outbreaks can strip vast areas of living coral.",
+"Sea cucumbers breathe through their backsides and can eject their guts to escape predators.",
+"Some sea cucumbers liquefy their own bodies to squeeze through gaps, then firm up again.",
+"Brittle stars can flee across the seafloor surprisingly fast on five whipping arms.",
+"Feather stars were once thought extinct and still cling to reefs, filtering with feathery arms.",
+"Jellyfish have no brain, no heart and no blood, and have been around over 500 million years.",
+"The lion's mane jellyfish can trail tentacles longer than a blue whale.",
+"Box jellyfish have 24 eyes and some of the most potent venom in the ocean.",
+"One box jellyfish species navigates by looking up through the water at the mangrove canopy.",
+"The tiny Turritopsis jellyfish can revert to its polyp stage, effectively restarting its life.",
+"Portuguese man o' war are not jellyfish but colonies of specialised animals living as one.",
+"Comb jellies move with rows of beating cilia that scatter light into rainbows.",
+"Comb jellies may be the oldest branch of the animal family tree.",
+"Salps chain together into glowing ropes metres long and filter huge volumes of water.",
+"Siphonophores can grow longer than a whale; one filmed off Australia was about 45 metres.",
+"Coral reefs cover less than one percent of the seafloor but host about a quarter of marine species.",
+"Corals are animals that build rock and farm algae inside their own cells.",
+"Coral bleaching is the coral expelling its algae under heat stress, not dying outright.",
+"The Great Barrier Reef is made of thousands of separate reefs and hundreds of islands.",
+"Some corals spawn in synchrony on cues from moonlight and temperature.",
+"Deep, cold-water coral reefs grow in darkness without any algae at all.",
+"Coral skeletons record past climate in growth bands, like tree rings.",
+"Sponges have no organs, pump water through channels, and can reassemble after being pushed through a sieve.",
+"Glass sponges build skeletons of silica and can form reefs that last millennia.",
+"Some Antarctic glass sponges may be among the longest-lived animals on Earth.",
+"Phytoplankton produce a large share of the oxygen we breathe, perhaps half of it.",
+"Diatoms build ornate glass shells and sink carbon when they die.",
+"Coccolithophore blooms turn whole seas milky and are visible from orbit.",
+"Marine snow is a constant drift of dead plankton and waste feeding the deep.",
+"Prochlorococcus may be the most abundant photosynthetic organism on the planet.",
+"Ocean bacteria and viruses outnumber every other form of marine life by orders of magnitude.",
+"Kelp can grow up to half a metre a day in good conditions.",
+"Kelp forests are held up by gas-filled floats and anchored by root-like holdfasts.",
+"Seagrass meadows store carbon far faster per hectare than most forests.",
+"A seagrass clone in Shark Bay covers around 180 km and may be the largest plant on Earth.",
+"Mangroves filter salt through their roots and nurse young fish among their tangles.",
+"Mangrove forests blunt storm surges better than most sea walls.",
+"Sargassum seaweed forms floating meadows that shelter turtles, crabs and fish.",
+"Green sea turtles return to the beach where they hatched to lay their own eggs.",
+"The sex of a sea turtle hatchling depends on the temperature of the sand.",
+"Leatherback turtles dive over a kilometre deep and cross entire oceans.",
+"Leatherbacks have no hard shell, just a leathery ridged back over a flexible skeleton.",
+"Leatherbacks eat jellyfish, and their throats are lined with backward-pointing spines.",
+"Hawksbill turtles eat sponges that would poison most other animals.",
+"Sea turtles cry salty tears to shed excess salt through glands near their eyes.",
+"Hatchlings find the sea by crawling toward the brightest low horizon.",
+"Sea turtles seem to sense the Earth's magnetic field as a kind of map.",
+"Olive ridley turtles nest in mass arrivals called arribadas, thousands at once.",
+"Sea snakes drink fresh rainwater that pools on the ocean surface.",
+"Sea snakes can absorb some oxygen through their skin and have one enormous lung.",
+"The yellow-bellied sea snake spends its whole life at sea and bears live young there.",
+"Sea kraits come ashore to rest, digest and lay eggs, unlike true sea snakes.",
+"Sea snake venom is potent but bites on people are rare and often dry.",
+"Marine iguanas of the Galapagos graze on algae underwater and sneeze out the salt.",
+"Marine iguanas can shrink their own skeletons in lean years, then grow back.",
+"Saltwater crocodiles ride ocean currents to travel between islands.",
+"Emperor penguins dive over 500 metres and hold their breath for around 20 minutes.",
+"Emperor penguins huddle in rotating crowds, shuffling so everyone gets a turn inside.",
+"Penguin feathers are packed densely and coated with oil to trap a layer of warm air.",
+"Gentoo penguins are the fastest swimming penguins, reaching around 35 km/h.",
+"Adelie penguins steal pebbles from each other's nests.",
+"Penguins have solid, heavy bones, unlike flying birds.",
+"Albatrosses can circle the Southern Ocean and go years without touching land.",
+"A wandering albatross has the longest wingspan of any living bird, over three metres.",
+"Albatrosses lock their wings and soar for hours with almost no muscular effort.",
+"Arctic terns migrate pole to pole and see more daylight than any other animal.",
+"Puffins can hold a dozen or more small fish crosswise in their beaks.",
+"Frigatebirds can stay aloft for weeks, sleeping in brief bursts on the wing.",
+"Cormorants have wettable feathers, which is why they stand about with wings spread.",
+"Gannets dive from 30 metres and hit the water at speeds over 80 km/h.",
+"Seabirds drink seawater and excrete the salt through glands above their eyes.",
+"Walruses use their whiskers, not their eyes, to find clams in the dark mud.",
+"Walrus tusks are canine teeth that can grow a metre long.",
+"Weddell seals sing eerie descending trills beneath Antarctic ice.",
+"Elephant seals dive to 1,500 metres and stay down for up to two hours.",
+"Elephant seal pups quadruple their weight on milk that is more than half fat.",
+"Harp seal pups are born on the ice and lose their white coats within weeks.",
+"Leopard seals are the only seals that regularly hunt other seals.",
+"Seals can slow their heart to a few beats a minute while diving.",
+"Sea lions have external ear flaps and can walk on all fours; true seals cannot.",
+"Manatees are more closely related to elephants than to any marine mammal.",
+"Manatees replace their molars continuously, with new teeth marching forward through the jaw.",
+"Dugongs graze seagrass so thoroughly they leave visible feeding trails.",
+"Steller's sea cow was hunted to extinction within about 27 years of being described.",
+"Polar bears are classified as marine mammals and can swim for days.",
+"Polar bear fur is hollow and translucent, not white, over black skin.",
+"More than 80 percent of the ocean has never been mapped in detail.",
+"The average depth of the ocean is around 3,700 metres.",
+"Challenger Deep bottoms out near 11,000 metres, where pressure is over 1,000 atmospheres.",
+"Only a handful of people have been to the deepest point of the sea.",
+"Pressure increases by about one atmosphere for every ten metres you descend.",
+"Sunlight effectively runs out below about 200 metres; below 1,000 metres it is dark.",
+"Red light disappears first underwater, which is why red animals look black in the deep.",
+"Around three quarters of deep-sea animals make their own light.",
+"Most bioluminescence in the sea is blue, the colour that travels furthest in water.",
+"Some deep-sea shrimp vomit clouds of light to blind attackers.",
+"Sound travels about four and a half times faster in water than in air.",
+"The SOFAR channel carries whale calls and distant explosions for thousands of kilometres.",
+"Hydrothermal vents were only discovered in 1977, and they rewrote biology textbooks.",
+"Vent communities run on chemosynthesis, using hydrogen sulphide instead of sunlight.",
+"Giant tube worms grow over two metres and have no mouth or gut, just symbiotic bacteria.",
+"The Pompeii worm lives against water hot enough to scald, insulated by a fleece of bacteria.",
+"Yeti crabs farm bacteria on their hairy claws and wave them in vent water to feed them.",
+"Scaly-foot snails armour their shells with iron sulphide.",
+"Black smokers can spew water above 400 degrees Celsius without boiling, held by pressure.",
+"Cold seeps leak methane and support their own mussel and tube worm communities.",
+"Brine pools on the seafloor are so dense that submersibles can float on them.",
+"Anoxic brine pools preserve dead animals that wander in, pickled at the edge.",
+"Mid-ocean ridges form the longest mountain range on Earth, over 65,000 km.",
+"New seafloor is created at ridges and swallowed at trenches in a slow conveyor.",
+"The oldest ocean floor is only about 200 million years old; continents are far older.",
+"Seamounts number in the tens of thousands and gather life around them.",
+"Ocean currents form a global conveyor that takes roughly a thousand years to complete a loop.",
+"The Gulf Stream carries more water than all the world's rivers combined.",
+"The Antarctic Circumpolar Current is the largest current on Earth and isolates Antarctica's climate.",
+"Upwelling zones cover a tiny fraction of the ocean yet produce much of the world's fish catch.",
+"El Nino shifts Pacific warm water eastward and rearranges weather worldwide.",
+"Tides are driven mostly by the Moon, with the Sun adding about a third of the pull.",
+"The Bay of Fundy sees tides of more than 15 metres.",
+"Tidal friction is slowly pushing the Moon away and lengthening our days.",
+"Rogue waves twice the height of surrounding seas are real and have been measured from ships.",
+"Tsunamis travel at jet speed in deep water but are only centimetres high out at sea.",
+"A tsunami is not one wave but a train of them, often hours apart.",
+"Seawater is salty largely because rivers have carried dissolved rock to the sea for aeons.",
+"If all the salt in the ocean were spread over land it would form a layer about 150 metres thick.",
+"The ocean has absorbed more than a quarter of the carbon dioxide humans have emitted.",
+"That absorbed carbon dioxide is making the sea measurably more acidic.",
+"Ocean acidification makes it harder for corals, plankton and shellfish to build their shells.",
+"The ocean has taken up over 90 percent of the extra heat trapped by greenhouse gases.",
+"Marine heatwaves can kill corals and kelp across thousands of kilometres.",
+"Sea level is rising from both meltwater and the simple thermal expansion of warming water.",
+"Oxygen minimum zones are expanding as the ocean warms.",
+"Plastic has been found in the deepest trench and inside animals that live there.",
+"Most ocean plastic is not a visible island but a haze of small fragments.",
+"Ghost fishing gear keeps catching animals for decades after it is lost.",
+"Around a third of assessed fish stocks are being fished beyond sustainable limits.",
+"Bottom trawling can flatten seafloor habitats that took centuries to grow.",
+"Marine protected areas can let fish populations rebuild and spill over into nearby waters.",
+"Whale populations have partly recovered since commercial whaling was curbed.",
+"Ship strikes and entanglement are now among the biggest threats to large whales.",
+"Ship noise drowns out whale communication across whole ocean basins.",
+"HMS Challenger's 1870s voyage founded modern oceanography and found thousands of new species.",
+"The deep-sea submersible Alvin has made thousands of dives, including to the Titanic.",
+"Argo floats drift the ocean in their thousands, diving and surfacing to report conditions.",
+"Environmental DNA lets researchers identify the animals in a place from a jar of water.",
+"Satellite tags have revealed migrations nobody suspected, including tuna crossing the Pacific twice.",
+"Acoustic tags and hydrophone networks track individual fish for years.",
+"Scientists estimate most marine species have still not been described."
+];
+
+const LIZARD_FACTS = [
+"There are more than 7,000 known species of lizard, and new ones are described every year.",
+"Lizards live on every continent except Antarctica.",
+"The Komodo dragon is the largest living lizard, reaching three metres and about 70 kg.",
+"Komodo dragons can eat up to 80 percent of their own body weight in one meal.",
+"Komodo dragon saliva contains venom that lowers blood pressure in bitten prey.",
+"Komodo dragons can detect carrion from kilometres away using their forked tongues.",
+"Female Komodo dragons have produced young without a male in captivity.",
+"The smallest lizards are dwarf geckos that fit comfortably on a fingertip.",
+"Brookesia nana, a chameleon from Madagascar, is about the size of a sunflower seed.",
+"Lizards are reptiles, and most are covered in overlapping keratin scales.",
+"A lizard's scales are folds of skin, not separate plates like fish scales.",
+"Most lizards shed their skin in patches rather than one piece like snakes.",
+"Many lizards eat their own shed skin to recover the nutrients.",
+"Lizards are ectotherms: they take their body heat from their surroundings.",
+"A basking lizard can raise its body temperature well above the air around it.",
+"Lizards shuttle between sun and shade to hold a remarkably steady body temperature.",
+"Many desert lizards climb off the hot ground at midday simply to avoid cooking.",
+"Some lizards darken their skin in the morning to absorb heat faster.",
+"A cold lizard is a slow lizard, which is why they sprint hardest in the afternoon.",
+"Lizards in cool climates often give birth to live young instead of laying eggs.",
+"Around a fifth of lizard species have abandoned egg laying altogether.",
+"In many lizards the temperature of the nest decides the sex of the hatchlings.",
+"Some skinks have both temperature-based and gene-based sex determination.",
+"Several whiptail lizard species are all female and reproduce by parthenogenesis.",
+"Parthenogenetic whiptails still perform courtship displays with each other.",
+"Some lizards can store sperm for months before fertilising their eggs.",
+"One Australian skink keeps its embryos in a placenta-like structure remarkably like a mammal's.",
+"Many lizards lay eggs with leathery, flexible shells rather than brittle ones.",
+"Gecko eggs are the exception: many are hard-shelled and glued to a surface.",
+"Some geckos glue their eggs to driftwood, which has helped them colonise islands.",
+"Most lizards abandon their eggs, but a few skinks guard and even clean them.",
+"Autotomy is the technical name for a lizard dropping its tail on purpose.",
+"Tail vertebrae in many lizards have built-in fracture planes to break cleanly.",
+"A dropped tail can keep thrashing for minutes, buying the lizard time to escape.",
+"A regrown tail is usually cartilage, not bone, and often a different colour.",
+"Losing a tail costs a lizard stored fat, balance and often social status.",
+"Some lizards store most of their fat reserves in their tail.",
+"A few lizards regrow a forked tail if the break heals oddly.",
+"Geckos can climb glass using millions of tiny hairs called setae.",
+"Gecko adhesion works by van der Waals forces, not glue or suction.",
+"A gecko's toe pads are self-cleaning, shedding dirt as it walks.",
+"Geckos peel their toes off a surface digit by digit to unstick efficiently.",
+"A gecko could in principle hang from a ceiling by one toe.",
+"Gecko feet inspired reusable dry adhesives now tested for climbing robots and space grippers.",
+"Most geckos have no eyelids and lick their eyes clean with their tongues.",
+"Gecko pupils close to a row of pinholes in bright light, each forming its own image.",
+"Some geckos see colour by moonlight, with night vision hundreds of times better than ours.",
+"Geckos are among the most vocal lizards, chirping, barking and clicking.",
+"The tokay gecko's loud call is where its name comes from.",
+"Leaf-tailed geckos of Madagascar look exactly like dead leaves, down to fake damage.",
+"The satanic leaf-tailed gecko even has notches mimicking insect bites.",
+"Web-footed geckos of the Namib use their feet as sand shovels and shade parasols.",
+"Namib desert geckos lick fog from their own eyeballs for water.",
+"Fish-scale geckos shed large patches of skin instantly when grabbed.",
+"Some house geckos have spread worldwide as stowaways in cargo.",
+"The common house gecko will happily patrol a lit wall for insects all night.",
+"Day geckos are brilliantly coloured and, unusually for geckos, active in daylight.",
+"Crested geckos were thought extinct until rediscovered in New Caledonia in 1994.",
+"Leopard geckos have eyelids and, unusually, cannot climb glass.",
+"Chameleons change colour mainly to signal mood and temperature, not to match backgrounds.",
+"Chameleon colour comes from nanocrystals in the skin that they space differently to shift hue.",
+"A chameleon can move each eye independently through almost a full sphere of vision.",
+"When a chameleon locks on, both eyes swing forward for depth perception.",
+"A chameleon's tongue can launch at over 20 body lengths per second.",
+"The tongue tip forms a suction cup and wet adhesive grip on impact.",
+"Smaller chameleons have relatively more powerful tongues than large ones.",
+"Chameleon feet are split into opposed bundles of toes, like mittens for branches.",
+"Chameleons have prehensile tails they use as a fifth limb.",
+"Most chameleon species live in Madagascar and mainland Africa.",
+"Some chameleons live for only a few months, spending most of the year as eggs.",
+"Panther chameleons vary so much by region that locals can name where one is from.",
+"Veiled chameleons have a tall head crest that channels dew into their mouths.",
+"Jackson's chameleons have three horns and give birth to live young.",
+"Pygmy chameleons sleep gripping a twig, swaying to mimic a dead leaf.",
+"Iguanas have a third eye on top of the head, a light-sensing parietal eye.",
+"The parietal eye helps regulate basking time and hormone cycles.",
+"Green iguanas can drop over 12 metres from a tree and walk away unharmed.",
+"Green iguanas are strong swimmers and use their tails for propulsion.",
+"Iguanas have a dewlap that they flare for threat displays and heat regulation.",
+"Marine iguanas of the Galapagos dive up to 20 metres to graze on algae.",
+"Marine iguanas sneeze out concentrated salt from glands near their nose.",
+"Marine iguanas can slow their heart rate to avoid alerting sharks.",
+"Marine iguanas shrink their skeletons during El Nino food shortages, then regrow.",
+"Land iguanas on Galapagos get much of their water from cactus pads.",
+"Fiji banded iguanas are among the few iguanas outside the Americas.",
+"Chuckwallas wedge into rock cracks and inflate their lungs so they cannot be pulled out.",
+"Desert iguanas can tolerate body temperatures above 45 degrees Celsius.",
+"Rhinoceros iguanas have horn-like scales on the snout and can live over 40 years.",
+"Anoles have a colourful throat fan called a dewlap used for signalling.",
+"Anole dewlaps differ between species so neighbours can tell each other apart.",
+"There are hundreds of anole species, and the Caribbean ones evolved the same body types on separate islands.",
+"Anole species partition trees, with some on trunks, some on twigs, some on the ground.",
+"Water anoles can stay underwater for nearly twenty minutes by rebreathing a bubble on their snout.",
+"That bubble makes the water anole the closest thing biology has to a snorkelling lizard.",
+"Water anoles dive into streams to escape birds, then simply wait them out.",
+"Anoles in cities have evolved stickier toe pads for smooth walls.",
+"Brown anoles invaded Florida and pushed green anoles higher into the trees.",
+"Basilisk lizards run across water on their hind legs, earning them the name Jesus lizard.",
+"A basilisk's feet trap an air pocket that keeps it up for several metres of sprint.",
+"Small basilisks run on water better than large ones; adults often just swim.",
+"Collared lizards sprint on their hind legs with the tail held out as a counterweight.",
+"Frilled lizards flare a huge neck frill and run upright to look terrifying.",
+"The frilled lizard's frill is stiffened by cartilage rods connected to the jaw.",
+"Horned lizards squirt blood from ducts near their eyes to deter canine predators.",
+"That blood contains compounds that taste foul to foxes and coyotes.",
+"Horned lizards are so flat and cryptic that predators often walk right past them.",
+"Thorny devils channel dew along grooves between their spines straight to the mouth.",
+"A thorny devil can drink from damp sand using only capillary action in its skin.",
+"Thorny devils eat almost nothing but ants, thousands in a day.",
+"Moloch, the thorny devil's scientific name, is borrowed from an ancient deity.",
+"Shingleback skinks form long-term pairs, returning to the same partner for years.",
+"Shinglebacks have a tail shaped like their head to confuse attackers.",
+"Blue-tongued skinks flash a bright blue tongue to startle predators.",
+"Blue-tongue tongues are UV-bright at the back, aimed at the last moment for maximum shock.",
+"Sandfish skinks swim through loose sand, wriggling with their limbs held back.",
+"Sandfish scales are so slick that sand barely wears them.",
+"Some skinks have no legs at all and look very much like snakes.",
+"Legless lizards still have eyelids and external ear openings, which snakes lack.",
+"Glass lizards are legless and named for tails that shatter off in pieces.",
+"Slow worms are legless lizards, not worms or snakes, and can live decades.",
+"Some skinks have pale blue or hot pink tails as hatchlings to draw strikes away from the body.",
+"Prehensile-tailed skinks are among the largest skinks and eat mostly leaves.",
+"Solomon Islands skinks live in family groups and care for their young.",
+"Monitor lizards have long necks, forked tongues and unusually high stamina for reptiles.",
+"Monitors can breathe more efficiently than most reptiles, using a one-way airflow through the lungs.",
+"Some monitors count: experiments suggest they can track quantities up to six.",
+"Nile monitors dig up crocodile nests to eat the eggs.",
+"Mangrove monitors swim well and forage in the intertidal zone.",
+"Perentie monitors are Australia's largest lizard, reaching over two metres.",
+"Tree monitors have prehensile tails and hunt high in the canopy.",
+"Earless monitor lizards from Borneo spend much of their time in cold streams.",
+"Gila monsters spend more than 95 percent of their lives underground.",
+"Gila monster venom contains a compound that became a diabetes medication.",
+"Gila monsters can survive on only a handful of large meals a year.",
+"Gila monsters chew venom into a wound rather than injecting it like snakes.",
+"Beaded lizards are close relatives of the Gila monster and just as slow moving.",
+"Venom is far more widespread among lizards than once thought, including in monitors.",
+"Bearded dragons wave one arm, apparently as a signal of appeasement.",
+"Bearded dragons flare a spiny throat and turn it black when threatened.",
+"Bearded dragon sex can be reversed by incubation temperature, producing sex-reversed females.",
+"Bearded dragons appear to learn by watching other bearded dragons.",
+"Agamas often have brilliant breeding colours that switch on within minutes.",
+"Rainbow agama males turn red and blue when displaying from rocks.",
+"Flying dragons glide between trees on ribs that extend into wings.",
+"A gliding lizard can cover 30 metres or more in one leap.",
+"Draco lizards steer in flight using their forelimbs to hold the wing membranes.",
+"Water dragons will drop from a branch straight into a stream to escape.",
+"Some lizards run so fast on their hind legs that their front feet never touch ground.",
+"Side-blotched lizards have three male colour types that beat each other like rock, paper, scissors.",
+"Those colour morphs cycle in frequency across generations in the wild.",
+"Common wall lizards have colonised cities across Europe and thrive on stonework.",
+"Podarcis lizards on tiny islands sometimes evolve into giants compared to mainland kin.",
+"Italian wall lizards introduced to new places often outcompete the locals.",
+"Some island lizards switched to eating plants because insects were scarce.",
+"Lizards on small islands often lose their fear of predators entirely.",
+"Tegus are large South American lizards that can be surprisingly tame.",
+"Tegus can maintain a body temperature above their surroundings during breeding season.",
+"Caiman lizards crush snails with broad, blunt teeth.",
+"Whiptail lizards forage constantly, poking their noses into every crevice.",
+"Night lizards give birth to live young and live in fallen desert plants.",
+"Girdled lizards roll into a spiky wheel by biting their own tails.",
+"The armadillo girdled lizard lives in family groups in rock cracks.",
+"Plated lizards have bony plates under their scales for armour.",
+"Alligator lizards grip with prehensile tails and can bite hard for their size.",
+"Some alligator lizards wrestle for minutes at a time during courtship.",
+"Xenosaurs wedge into narrow crevices and almost never leave them.",
+"Helmeted iguanas can hold a pose for an hour to avoid detection.",
+"Casque-headed lizards have hollow crests that may amplify sound.",
+"The Madagascan collared iguana survives on an island full of chameleons and geckos.",
+"Zonosaurus lizards sunbathe on Madagascan paths and dash for cover in unison.",
+"Lizards were among the first vertebrates to evolve true colour vision with four cone types.",
+"Many lizards see into the ultraviolet, and their signals use UV patches we cannot see.",
+"Some lizard dewlaps look plain to us and blaze in UV to another lizard.",
+"Lizards hear well at low frequencies despite having simple ears.",
+"Most lizards have a visible ear opening covered by a thin membrane.",
+"Some lizards use their skull bones to pick up ground vibrations.",
+"The Jacobson's organ lets lizards taste the air with their tongue.",
+"A forked tongue samples two points at once, giving a lizard a directional smell.",
+"Monitors flick their tongues constantly, building a chemical map as they walk.",
+"Lizards lack a diaphragm and breathe by flexing their ribcage.",
+"Running and breathing compete in many lizards, which limits their sprint endurance.",
+"Lizard hearts have three chambers, with a ridge that keeps blood flows mostly separate.",
+"Some lizards can shunt blood away from the lungs while diving.",
+"Lizards can go far longer without food than mammals of the same size.",
+"A large monitor's metabolism at rest is a fraction of a comparable mammal's.",
+"Some desert lizards get nearly all their water from their food.",
+"Lizards excrete nitrogen as uric acid paste, saving enormous amounts of water.",
+"Salt glands in the nose let some lizards drink brackish water.",
+"Many lizards can survive losing a third of their body water.",
+"Lizards store fat in their tails, bellies and around their organs for lean seasons.",
+"Some temperate lizards brumate, a reptilian near-dormancy through winter.",
+"A few lizards can survive being partly frozen overnight.",
+"Lizards in the Andes live above 4,500 metres and bask in sub-zero air.",
+"Some lizards are active on sand hot enough to burn human skin.",
+"The Namib dancing gecko lifts its feet in turn to cool them on hot dune sand.",
+"Fringe-toed lizards have scaly combs on their toes for running on loose sand.",
+"Shovel-snouted lizards dive into dune sand to escape heat in seconds.",
+"Some skinks spend nearly their whole lives burrowing and are nearly blind.",
+"Worm lizards are burrowing reptiles whose scales are arranged in rings.",
+"Some burrowing lizards push soil with reinforced, spade-shaped skulls.",
+"Lizard teeth are usually replaced continuously through life.",
+"Some lizards have teeth fused directly to the jawbone rather than set in sockets.",
+"Herbivorous lizards often have leaf-shaped, serrated teeth for shearing plants.",
+"Caiman lizards and some skinks have molar-like crushing teeth for shelled prey.",
+"Most lizards swallow prey whole and rely on gut microbes to finish the job.",
+"Herbivorous lizards need warmth to digest, so a cold iguana simply stops eating.",
+"Some iguanas host gut microbes passed on by eating adult droppings as hatchlings.",
+"Insects make up the diet of most lizards, with ants and termites especially common.",
+"A few lizards specialise on scorpions and are largely immune to the sting.",
+"Some geckos lap nectar and pollen and may pollinate island flowers.",
+"Certain skinks and geckos eat fruit and spread seeds around islands.",
+"Monitor lizards will raid nests, beaches and bins with equal enthusiasm.",
+"Lizards make up a large share of the diet of many snakes, birds and small mammals.",
+"Roadrunners, shrikes and kookaburras all specialise partly in lizards.",
+"Cats introduced to islands have driven multiple lizard species to extinction.",
+"Lizard populations are declining worldwide, driven by habitat loss and warming.",
+"Warming can shorten the daily window when a lizard can safely be active.",
+"Some lizard species have already vanished from the warm edges of their range.",
+"Mount Nimba and other isolated highlands harbour lizards found nowhere else.",
+"The Round Island skink and several relatives were saved by island restoration.",
+"Captive breeding brought the Jamaican iguana back from an assumed extinction.",
+"The Bermuda skink survives on a few rocky islets and in rock crevices.",
+"New Zealand's lizards evolved with no land mammals at all until people arrived.",
+"Tuatara are not lizards but the last survivors of a separate reptile lineage.",
+"Tuatara can live over 100 years and keep growing for decades.",
+"Tuatara are active at lower temperatures than almost any other reptile.",
+"Lizards and snakes together form the squamates, the largest order of reptiles.",
+"Snakes evolved from lizard ancestors, so every snake is technically a lizard's cousin.",
+"The earliest definite lizard fossils date back well over 200 million years.",
+"Amber has preserved whole geckos, complete with toe pads, from the Cretaceous.",
+"Mosasaurs, giant marine reptiles, were close relatives of monitor lizards.",
+"Some fossil lizards had teeth specialised for crushing shells over 90 million years ago.",
+"Lizards survived the asteroid impact that ended the dinosaurs, though many lineages did not.",
+"The fossil record shows lizards repeatedly evolving legless bodies, at least 25 separate times.",
+"Lizards have independently evolved live birth more than a hundred times.",
+"Convergent evolution made unrelated desert lizards look nearly identical on different continents.",
+"Australia has more lizard species than any other country.",
+"Australian deserts can hold dozens of lizard species in a single patch of spinifex.",
+"Madagascar's lizards are overwhelmingly found nowhere else on Earth.",
+"The Galapagos has both land and marine iguanas, and they can hybridise.",
+"Lizards reached remote islands by rafting on floating vegetation.",
+"A hurricane in 1995 washed iguanas 300 km between Caribbean islands on a raft of logs.",
+"Lizards colonised the Caribbean repeatedly, producing waves of new species.",
+"Some lizards have been introduced so widely that their native range is disputed.",
+"Lizards can learn spatial mazes and remember the solution for weeks.",
+"Anoles have solved novel puzzles in the lab, including lifting lids for food.",
+"Some lizards learn faster when they watch another lizard succeed first.",
+"Monitor lizards in captivity will play with objects, rolling and carrying them.",
+"Lizards show individual personalities, with consistently bold and shy animals.",
+"Push-up displays are a lizard's way of announcing territory without fighting.",
+"Lizard push-up rhythms are species-specific, like a visual accent.",
+"Male lizards often patrol fixed territories and tolerate several females within them.",
+"Some male lizards guard a mate rather than a territory.",
+"Lizard fights usually start with posturing and end before anyone is hurt.",
+"Losing a fight can change a lizard's colour and hormone levels within minutes.",
+"Some lizards recognise individual neighbours and fight them less over time.",
+"Female lizards can prefer males with brighter UV patches.",
+"Some male lizards have femoral pores that leave scent marks as they walk.",
+"Femoral pore secretions carry information about a male's health and diet.",
+"Lizards can detect predator scent alone and change their behaviour for hours.",
+"Many lizards freeze rather than flee, because motion is what predators notice.",
+"Some lizards flick their tails to draw a strike toward the expendable end.",
+"Zebra-tailed lizards wave their striped tails at predators before sprinting away.",
+"A few lizards play dead convincingly when handled.",
+"Some geckos scream when grabbed, loud enough to startle a predator into dropping them.",
+"Lizard skin produces vitamin D in sunlight much as ours does.",
+"Albino and colour-morph lizards are common in captivity and rare in the wild.",
+"Some lizards have clear scales over their eyes forming a fixed spectacle.",
+"Nocturnal lizards often have vertical pupils; daytime species usually round ones.",
+"Lizards have a tapetum-like reflective layer in some nocturnal species.",
+"Lizards blink less than mammals because many species have a nictitating membrane.",
+"The oldest recorded pet lizards have lived beyond 50 years.",
+"Green iguanas can grow to two metres, most of it tail.",
+"Iguanas in Florida sometimes fall out of trees, cold-stunned, during rare freezes.",
+"Cold-stunned iguanas often revive completely once they warm up.",
+"Lizards feature in the mythology of nearly every culture that lives alongside them.",
+"Aboriginal Australian traditions include detailed knowledge of goanna behaviour and nesting.",
+"The word iguana comes from a Taino word, iwana.",
+"Gecko is borrowed from Malay, imitating the animal's call.",
+"Chameleon comes from Greek words meaning ground lion.",
+"Lizards were among the first animals used to study regeneration scientifically.",
+"Anolis lizards are a textbook model system for studying adaptive radiation.",
+"Side-blotched lizards became a model for studying evolutionary game theory in the wild.",
+"Gecko adhesion research has produced climbing robots and reusable medical tapes.",
+"Gila monster venom research led to a widely used class of diabetes drugs.",
+"Lizard tail regeneration is studied for clues about repairing human tissue.",
+"Green anole was the first non-bird reptile to have its genome fully sequenced.",
+"Lizard genomes have revealed how often live birth and limb loss evolved independently.",
+"Lizards are important seed dispersers and insect controllers in many ecosystems.",
+"A single lizard can eat thousands of insects in a season.",
+"House geckos are welcomed in many homes precisely because of the mosquitoes they eat.",
+"Removing lizards from an ecosystem can cause measurable spider and insect booms.",
+"Lizards can make up a surprising share of an island's total animal biomass.",
+"Lizards bask communally on the best rocks, and the warmest spots go to dominant animals.",
+"Some lizards pile on top of each other to share warmth on cold mornings.",
+"Lizards will return to the same basking rock day after day for years.",
+"A lounging lizard flattens its body and tilts toward the sun to catch the most heat.",
+"Lizards lift their tails and toes off scorching ground while they bask.",
+"Given a warm rock and no predators, a lizard will happily do nothing for hours.",
+"A fully warmed lizard will often shut its eyes and simply bask, which is, after all, the whole point."
+];
+let fact = null;
+function pickFact(){
+  const sea = Math.random() < 0.5;
+  return { sea, t: pick(sea ? SEA_FACTS : LIZARD_FACTS) };
+}
+// break a line of text to fit a width, for the fact card
+function wrapText(txt, maxW, font){
+  ctx.font = font;
+  const out = [];
+  let line = '';
+  for (const word of txt.split(' ')){
+    const test = line ? line + ' ' + word : word;
+    if (line && ctx.measureText(test).width > maxW){ out.push(line); line = word; }
+    else line = test;
+  }
+  if (line) out.push(line);
+  return out;
+}
+
+//=============================== state =====================================
+const POWERS = [
+  { t:'wide',   w:14, good:true,  glyph:'W', col:'#7ee787', name:'BIG LOUNGER' },
+  { t:'multi',  w:13, good:true,  glyph:'3', col:'#4ecdc4', name:'LIZARD PARTY' },
+  { t:'sticky', w:8,  good:true,  glyph:'~', col:'#c792ea', name:'STICKY TONGUE' },
+  { t:'laser',  w:12, good:true,  glyph:'!', col:'#ff9f43', name:'TONGUE LASER' },
+  { t:'slow',   w:10, good:true,  glyph:'S', col:'#8ec7ff', name:'BASKING TIME' },
+  { t:'shield', w:8,  good:true,  glyph:'U', col:'#f6e58d', name:'SAND NET' },
+  { t:'spicy',  w:6,  good:true,  glyph:'C', col:'#ff7ab6', name:'SPICY CRICKET' },
+  { t:'ghost',  w:4,  good:true,  glyph:'G', col:'#b06cff', name:'GHOST PEPPER CRICKET' },
+  { t:'snorkel',w:9,  good:true,  glyph:'O', col:'#5fd8ff', name:'SNORKEL GEAR' },
+  { t:'life',   w:1,  good:true,  glyph:'+', col:'#ff7ab6', name:'SPARE LIZARD' },
+  { t:'shrink', w:7,  good:false, glyph:'-', col:'#ff5c5c', name:'TINY LOUNGER' },
+  { t:'fast',   w:7,  good:false, glyph:'>', col:'#ff5c5c', name:'SUGAR RUSH' }
+];
+const POW_TOTAL = POWERS.reduce((s,p) => s + p.w, 0);
+
+//============================= lizard art ==================================
+// a bow, for the lizards who insist
+function drawBow(x, y, s, c1, c2){
+  ctx.fillStyle = c1;
+  ctx.beginPath();
+  ctx.moveTo(x, y); ctx.lineTo(x - 5*s, y - 4*s); ctx.lineTo(x - 5*s, y + 3*s); ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(x, y); ctx.lineTo(x + 5*s, y - 4*s); ctx.lineTo(x + 5*s, y + 3*s); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = c2;
+  ctx.beginPath(); ctx.arc(x, y, 1.9*s, 0, TAU); ctx.fill();
+}
+function drawLashes(x, y, s, dir){
+  ctx.strokeStyle = '#2b1420'; ctx.lineWidth = Math.max(0.9, s*0.5);
+  for (let i = -1; i <= 1; i++){
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + dir*(2.6 + i*0.5)*s, y - (2.6 - Math.abs(i)*0.7)*s);
+    ctx.stroke();
+  }
+}
+
+// a curled-up lizard: this is the ball
+function drawCurled(x, y, r, ty, rot, blink){
+  const pal = lizPal(ty), glow = ty.glow, fem = ty.fem;
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(rot);
+  if (glow){ ctx.shadowColor = glow; ctx.shadowBlur = 15; }
+  const g = ctx.createRadialGradient(-r*0.3, -r*0.35, r*0.2, 0, 0, r);
+  g.addColorStop(0, pal.L); g.addColorStop(0.55, pal.G); g.addColorStop(1, pal.d);
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // tail curled around the body
+  ctx.strokeStyle = pal.g; ctx.lineWidth = r*0.3; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(0, 0, r*0.62, 0.6, 3.4); ctx.stroke();
+
+  // scales
+  ctx.fillStyle = 'rgba(255,255,255,.22)';
+  for (let i = 0; i < 5; i++){
+    const a = i/5*TAU;
+    ctx.beginPath(); ctx.arc(Math.cos(a)*r*0.42, Math.sin(a)*r*0.42, r*0.13, 0, TAU); ctx.fill();
+  }
+  // tucked feet
+  ctx.fillStyle = pal.d;
+  for (const a of [-0.5, 0.5]){
+    ctx.beginPath();
+    ctx.ellipse(Math.cos(a)*r*0.9, Math.sin(a)*r*0.9, r*0.2, r*0.12, a, 0, TAU); ctx.fill();
+  }
+  // eye
+  const ex = r*0.4, ey = -r*0.34;
+  if (blink){
+    ctx.strokeStyle = '#10231b'; ctx.lineWidth = Math.max(1, r*0.13);
+    ctx.beginPath(); ctx.moveTo(r*0.2, ey); ctx.lineTo(r*0.62, ey); ctx.stroke();
+    if (fem) drawLashes(r*0.62, ey, r*0.2, 1);
+  } else {
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(ex, ey, r*0.28, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#10231b';
+    ctx.beginPath(); ctx.arc(ex + r*0.07, ey, r*0.14, 0, TAU); ctx.fill();
+    if (fem){
+      drawLashes(ex + r*0.26, ey - r*0.12, r*0.22, 1);
+      // blush
+      ctx.fillStyle = 'rgba(255,122,182,.55)';
+      ctx.beginPath(); ctx.arc(ex + r*0.1, ey + r*0.42, r*0.15, 0, TAU); ctx.fill();
+    }
+  }
+  if (fem){
+    drawBow(-r*0.18, -r*0.72, r*0.13, '#ff5c9e', '#ffd1e6');
+    // a couple of sparkles orbiting
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    for (let i = 0; i < 2; i++){
+      const a = time*3 + i*Math.PI;
+      const sx = Math.cos(a)*r*1.15, sy = Math.sin(a)*r*1.15, ss = r*0.11;
+      ctx.fillRect(sx - ss, sy - ss*0.28, ss*2, ss*0.56);
+      ctx.fillRect(sx - ss*0.28, sy - ss, ss*0.56, ss*2);
+    }
+  }
+  ctx.restore();
+}
+
+// a lizard on its feet: the crowd, and the roster on the title screen
+function drawStanding(x, y, s, ty, phase, cheer, gear){
+  const pal = lizPal(ty), fem = ty.fem;
+  const armUp = cheer || 0;
+  ctx.save();
+  ctx.translate(x, y); ctx.scale(s, s);
+  ctx.lineCap = 'round';
+  // tail
+  ctx.strokeStyle = pal.g; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(-2, 8);
+  ctx.quadraticCurveTo(-16, 12 + Math.sin(phase)*3, -21, Math.sin(phase)*5);
+  ctx.stroke();
+  // body
+  const g = ctx.createLinearGradient(0, -14, 0, 15);
+  g.addColorStop(0, pal.G); g.addColorStop(1, pal.d);
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(0, 2, 8, 13, 0, 0, TAU); ctx.fill();
+  // legs
+  ctx.strokeStyle = pal.d; ctx.lineWidth = 3.4;
+  ctx.beginPath();
+  ctx.moveTo(-4, 13); ctx.lineTo(-6, 20);
+  ctx.moveTo(4, 13); ctx.lineTo(6, 20);
+  ctx.stroke();
+  // arms, thrown up when the crowd goes wild
+  ctx.strokeStyle = pal.g; ctx.lineWidth = 3;
+  const ay = -6 - armUp*8;
+  ctx.beginPath();
+  ctx.moveTo(-6, -2); ctx.lineTo(-11, ay);
+  ctx.moveTo(6, -2); ctx.lineTo(11, ay);
+  ctx.stroke();
+  // head
+  ctx.fillStyle = pal.G;
+  ctx.beginPath(); ctx.ellipse(0, -14, 7.5, 6.5, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = pal.L;
+  ctx.beginPath(); ctx.ellipse(2, -16, 4, 2.6, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(-3, -15, 2.2, 0, TAU); ctx.arc(3.4, -15, 2.2, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#10231b';
+  ctx.beginPath(); ctx.arc(-2.6, -15, 1.1, 0, TAU); ctx.arc(4, -15, 1.1, 0, TAU); ctx.fill();
+  if (fem){
+    drawLashes(-5, -16.5, 1.5, -1);
+    drawLashes(5.6, -16.5, 1.5, 1);
+    ctx.fillStyle = 'rgba(255,122,182,.5)';
+    ctx.beginPath(); ctx.arc(-6, -11.5, 2, 0, TAU); ctx.arc(6.5, -11.5, 2, 0, TAU); ctx.fill();
+    drawBow(-6.5, -19, 1.1, '#ff5c9e', '#ffd1e6');
+  }
+  if (gear) drawSnorkelGear(-2, -15, 1.7, 1);
+  ctx.restore();
+}
+
+// mask, tube and all: goes on anything that finds itself underwater
+// drawn in the caller's local space, scaled by s, facing dir
+function drawSnorkelGear(x, y, s, dir){
+  // strap around the head
+  ctx.strokeStyle = '#1b3b4a'; ctx.lineWidth = 1.6*s;
+  ctx.beginPath(); ctx.arc(x, y, 4.6*s, -2.5, 2.5); ctx.stroke();
+  // lens
+  ctx.fillStyle = 'rgba(190,245,255,.62)';
+  roundRect(x - 1.2*s + dir*0.6*s, y - 3.2*s, 6.4*s, 5.4*s, 2*s); ctx.fill();
+  ctx.strokeStyle = '#5fd8ff'; ctx.lineWidth = 1.1*s;
+  roundRect(x - 1.2*s + dir*0.6*s, y - 3.2*s, 6.4*s, 5.4*s, 2*s); ctx.stroke();
+  // glare on the glass
+  ctx.fillStyle = 'rgba(255,255,255,.7)';
+  ctx.fillRect(x + dir*0.6*s, y - 2.4*s, 1.8*s, 1.1*s);
+  // the tube, bent at the top
+  ctx.strokeStyle = '#ffb703'; ctx.lineWidth = 1.8*s; ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x - 1.6*s, y - 1.2*s);
+  ctx.quadraticCurveTo(x - 4.6*s, y - 6*s, x - 2.4*s, y - 9.6*s);
+  ctx.stroke();
+}
+
+// a lizard on a swim-past: mask, flippers, contented indifference
+function drawSnorkeller(d){
+  const pal = lizPal(d.ty), kick = Math.sin(time*7 + d.ph);
+  ctx.save();
+  ctx.translate(d.x, d.y + Math.sin(time*1.5 + d.ph)*3.5);
+  ctx.scale(d.dir * d.s, d.s);
+  ctx.rotate(kick*0.05);
+  ctx.lineCap = 'round';
+  // tail, sculling
+  ctx.strokeStyle = pal.g; ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(-9, 0);
+  ctx.quadraticCurveTo(-19, kick*5, -28, kick*10);
+  ctx.stroke();
+  // flippers, oversized and proud
+  ctx.fillStyle = '#ffb703';
+  for (const sy of [-1, 1]){
+    ctx.save();
+    ctx.translate(-7, sy*5);
+    ctx.rotate(sy*kick*0.5);
+    ctx.beginPath(); ctx.ellipse(-6, 0, 7, 2.6, 0, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+  // body, stretched out flat
+  const g = ctx.createLinearGradient(0, -8, 0, 8);
+  g.addColorStop(0, pal.L); g.addColorStop(0.5, pal.G); g.addColorStop(1, pal.d);
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(0, 0, 15, 7, 0, 0, TAU); ctx.fill();
+  // front paws paddling
+  ctx.strokeStyle = pal.g; ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.moveTo(8, 4); ctx.lineTo(12, 8 + kick*2);
+  ctx.moveTo(8, -4); ctx.lineTo(12, -7 - kick*2);
+  ctx.stroke();
+  // head
+  ctx.fillStyle = pal.G;
+  ctx.beginPath(); ctx.ellipse(17, -1, 7, 5.5, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#10231b';
+  ctx.beginPath(); ctx.arc(20, -1.5, 1.2, 0, TAU); ctx.fill();
+  drawSnorkelGear(17, -1.5, 1.35, 1);
+  ctx.restore();
+}
+
+// the roster. every ball is a different lizard, and they do NOT play alike.
+function skin(d, g, G, L){ return { d:d, g:g, G:G, L:L }; }
+const LIZARD_TYPES = [
+  { name:'GECKO', trait:'STEADY', tip:'no tricks, just dependable',
+    pal: skin('#1f6b3c','#3fa85c','#6fe08a','#a8f7b0'), glow:'#6fe08a' },
+
+  { name:'IGUANA', trait:'HEAVY', tip:'hits twice as hard, rolls slow',
+    dmg:2, spd:0.84,
+    pal: skin('#125f63','#2a9ba1','#4ecdc4','#a8f4ee'), glow:'#4ecdc4' },
+
+  { name:'SKINK', trait:'QUICK', tip:'fast and frantic',
+    spd:1.32,
+    pal: skin('#8a3d12','#c96a1e','#ff9f43','#ffd79a'), glow:'#ff9f43' },
+
+  { name:'GLAM GILA', trait:'BOOM', tip:'every block she breaks takes the neighbours with it',
+    fem:true, boom:true, spd:0.94,
+    pal: skin('#7a1740','#c23070','#ff7ab6','#ffc4de'), glow:'#ff7ab6' },
+
+  { name:'MONITOR', trait:'PIERCE', tip:'punches straight through anything it kills',
+    pierce:true, spd:1.06,
+    pal: skin('#26355c','#4b5f96','#8ec7ff','#d3e8ff'), glow:'#8ec7ff' },
+
+  { name:'HORNED', trait:'LUCKY', tip:'shakes loose twice as many treats',
+    lucky:true, spd:0.97,
+    pal: skin('#7a5a19','#c39a35','#ffe97a','#fff6c4'), glow:'#ffe97a' },
+
+  { name:'DIVA ANOLE', trait:'DAINTY', tip:'tiny, speedy, scores 1.5x',
+    fem:true, spd:1.2, rmul:0.72, pmul:1.5,
+    pal: skin('#3c6b12','#77a82a','#c3f04a','#e9ffa8'), glow:'#c3f04a' },
+
+  { name:'LADY AXOLOTL', trait:'DARLING', tip:'double points, leaves sparkles',
+    fem:true, pmul:2, spd:0.9, sparkle:true,
+    pal: skin('#6b2a6b','#a84ba8','#e08ae0','#f7c4f7'), glow:'#e08ae0' },
+
+  { name:'SNORKEL NEWT', trait:'AMPHIBIOUS', tip:'water speeds her up instead of slowing her down',
+    fem:true, amph:true, spd:1.02,
+    pal: skin('#0c4a63','#1f8fb8','#5fd8ff','#c4f1ff'), glow:'#5fd8ff' },
+
+  { name:'CHAMELEON', trait:'MIMIC', tip:'steals a different lizard\'s trick every bounce',
+    mimic:true, pal:null, glow:'#ffffff', shift:true }
+];
+// which traits are in play for this ball right now (chameleon borrows others')
+function tr(b){ return (b && b.mimic) ? b.mimic : (b ? b.ty : hostType); }
+function shiftPal(t){
+  const hue = (time*90) % 360;
+  return skin('hsl('+hue+',55%,26%)', 'hsl('+hue+',62%,44%)',
+              'hsl('+hue+',82%,66%)', 'hsl('+hue+',90%,84%)');
+}
+function lizPal(ty){ return ty.shift ? shiftPal() : ty.pal; }
+
+// the lounging lizard's inner life
+const lz = { swat:0, cheer:0, brace:0, panic:0, eye:0, tongue:0, blink:0,
+             blinkT:rand(1,3), escape:0, shout:null, shoutT:0, sip:0 };
+function lzShout(txt){ lz.shout = txt; lz.shoutT = 0.9; }
+let hostType = LIZARD_TYPES[0];
+const SHOUTS_HIT   = ['YEAH!','HAH!','NICE','BOING','GOT IT','HUP!'];
+const SHOUTS_COMBO = ['ON FIRE!','COMBO!','UNREAL!','DON\'T STOP!','SCALES HOT!'];
+const SHOUTS_MISS  = ['NOOO','MY TAIL!','AW MAN','OOF','BUTTERFINGERS'];
+const SHOUTS_POW   = ['OOH!','MINE!','GIMME','SWEET'];
+// the glam contingent has its own vocabulary
+const FEM_HIT   = ['FABULOUS!','DARLING!','YASS','TOO EASY','*wink*'];
+const FEM_COMBO = ['GORGEOUS!','SPARKLE!','ICONIC!','FLAWLESS!'];
+const FEM_MISS  = ['MY NAILS!','RUDE!','OH POO','NOT CUTE'];
+const FEM_POW   = ['FOR ME?','ADORE','GIMME THAT'];
+function shout(kind){
+  const f = hostType.fem;
+  if (kind === 'hit')   return pick(f ? FEM_HIT : SHOUTS_HIT);
+  if (kind === 'combo') return pick(f ? FEM_COMBO : SHOUTS_COMBO);
+  if (kind === 'miss')  return pick(f ? FEM_MISS : SHOUTS_MISS);
+  return pick(f ? FEM_POW : SHOUTS_POW);
+}
+
+function updateLizard(dt){
+  lz.swat  = Math.max(0, lz.swat - dt*3);
+  lz.cheer = Math.max(0, lz.cheer - dt*1.6);
+  lz.shoutT = Math.max(0, lz.shoutT - dt);
+
+  let n = null;
+  for (const b of balls){ if (b.stuck) continue; if (!n || b.y > n.y) n = b; }
+  let braceT = 0, panicT = 0, eye = 0;
+  if (n){
+    eye = clamp((n.x - paddle.x) / 130, -1, 1);
+    const closing = n.vy > 0, dy = paddle.y - n.y, dx = Math.abs(n.x - paddle.x);
+    if (closing && dy < 230) braceT = clamp(1 - dy/230, 0, 1);
+    if (closing && dy < 280 && dx > paddle.w*0.7) panicT = clamp(dx/(W*0.34), 0, 1);
+  }
+  lz.brace += (braceT - lz.brace) * Math.min(1, dt*9);
+  lz.panic += (panicT - lz.panic) * Math.min(1, dt*7);
+  lz.eye   += (eye - lz.eye) * Math.min(1, dt*10);
+
+  let want = 0;
+  if (paddle.stickyT > 0 && n && n.vy > 0 && paddle.y - n.y < 95) want = 1;
+  if (paddle.stickyT > 0 && balls.some(b => b.stuck)) want = 1;
+  lz.tongue += (want - lz.tongue) * Math.min(1, dt*12);
+
+  lz.blinkT -= dt;
+  if (lz.blinkT <= 0){ lz.blink = 0.12; lz.blinkT = rand(1.8, 5); }
+  lz.blink = Math.max(0, lz.blink - dt);
+}
+
+let state = 'title';
+let bricks = [], balls = [], parts = [], drops = [], lasers = [], pops = [], confetti = [];
+let paddle, level = 1, score = 0, lives = 3, combo = 0, comboBest = 0;
+let speedBonus = 0, shake = 0, flash = 0, stateT = 0, time = 0;
+let shield = false, laserCd = 0, banner = null;
+// the sun clock: the lizards are cold, and the day is burning down. points buy
+// daylight, so the only way to stay out of the tank is to keep scoring.
+const SUN_START = 45, SUN_CAP = 60;
+let sun = SUN_START, sunGain = 0, sunFlash = 0, tickT = 0;
+// how fast the day drains — later cell blocks run hotter
+function sunDrain(){ return 1 + Math.min(0.9, (level - 1) * 0.055); }
+// every point is a sliver of daylight, with diminishing returns so a single
+// fat payout can't bank the whole afternoon. big chains are the real clock.
+function timeFor(pts){ return Math.min(6, Math.sqrt(Math.max(0, pts)) * 0.22); }
+// the one place score changes. everything routes through here so time follows.
+function addScore(pts, x, y){
+  pts = Math.round(pts);
+  if (pts <= 0) return 0;
+  score += pts;
+  const t = timeFor(pts);
+  const before = sun;
+  sun = Math.min(SUN_CAP, sun + t);
+  const got = sun - before;
+  if (got > 0.05){
+    sunGain = Math.min(1.6, sunGain + got * 0.45);
+    if (x != null && got >= 1.4) popText(x, y - 32, '+' + got.toFixed(1) + 's SUN', '#ffe97a');
+  }
+  return pts;
+}
+// the flooded blocks: a surface that some levels sit under, and everything that lives in it
+let waterBase = H + 80, waterTide = 0, waterSurf = H + 80, snorkelT = 0, fieldBottom = 340;
+let bubbles = [], divers = [], snakes = [], venom = [], snakeT = 8, snakesBit = 0, snakeZoo = {};
+function hasWater(){ return swim && waterBase < H - 20; }
+function submerged(y){ return hasWater() && y > waterSurf; }
+// lizards the sticky tongue was still holding when a block was cleared
+let carryBalls = [];
+let high = 0;
+try { high = parseInt(localStorage.getItem('lizardLoungersHigh') || '0', 10) || 0; } catch(e){}
+
+// swimming is opt-in: turn it off and every flooded block drains away
+let swim = true;
+try { swim = localStorage.getItem('lizardLoungersSwim') !== '0'; } catch(e){}
+function setSwim(v){
+  swim = v;
+  try { localStorage.setItem('lizardLoungersSwim', v ? '1' : '0'); } catch(e){}
+  if (swim && waterBase < H - 20) spawnDivers(); else { divers = []; bubbles.length = 0; }
+  toast(swim ? 'SWIMMING ON · BLOCKS FLOODED' : 'SWIMMING OFF · BLOCKS DRAINED');
+  rescale();
+}
+
+//============================== badges =====================================
+// souvenirs of the jailbreak. they stick around between runs.
+const BADGES = [
+  { id:'breakout', glyph:'★', name:'BREAKOUT',     tip:'clear a cell block' },
+  { id:'ghost',    glyph:'☠', name:'GHOST BUSTER', tip:'set off a ghost pepper' },
+  { id:'demo',     glyph:'✹', name:'DEMOLITION',   tip:'10 blasts in one run' },
+  { id:'buddy',    glyph:'≈', name:'REEF BUDDY',   tip:'high-five a snorkeller' },
+  { id:'deep',     glyph:'◎', name:'DEEP DIVER',   tip:'clear a flooded block' },
+  { id:'chain',    glyph:'∞', name:'CHAIN GANG',   tip:'chain 30 blocks' },
+  { id:'clean',    glyph:'✔', name:'UNTOUCHED',    tip:'clear a block with no misses' },
+  { id:'rich',     glyph:'$', name:'HIGH ROLLER',  tip:'score 25,000' },
+  { id:'roster',   glyph:'♠', name:'FULL HOUSE',   tip:'roll every lizard in a run' },
+  { id:'sun',      glyph:'☀', name:'SUNSEEKER',    tip:'reach cell block 10' },
+  { id:'charm',    glyph:'§', name:'SNAKE CHARMER',tip:'headbutt 5 snakes in a run' },
+  { id:'zoo',      glyph:'∂', name:'HERPETOLOGY',  tip:'kill 5 different snake species' }
+];
+let badges = {};
+try { badges = JSON.parse(localStorage.getItem('lizardLoungersBadges') || '{}') || {}; } catch(e){ badges = {}; }
+let freshBadges = [], badgePop = null, boomCount = 0, levelClean = true, seenTypes = {};
+function badgeCount(){ let n = 0; for (const B of BADGES) if (badges[B.id]) n++; return n; }
+function award(id){
+  if (badges[id]) return;
+  const B = BADGES.find(x => x.id === id);
+  if (!B) return;
+  badges[id] = true;
+  freshBadges.push(B);
+  try { localStorage.setItem('lizardLoungersBadges', JSON.stringify(badges)); } catch(e){}
+  badgePop = { b: B, life: 2.6 };
+  melody([784, 988, 1175, 1568], 0.075);
+  flash = Math.max(flash, 0.3);
+  for (let i = 0; i < 50; i++){
+    confetti.push({ x: W/2 + rand(-160,160), y: 200 + rand(-30,30), vx: rand(-170,170), vy: rand(-230,-40),
+      life: rand(1.2,2.4), size: rand(3,7), rot: rand(0,TAU), spin: rand(-9,9),
+      col: pick(['#ffe97a','#ffd79a','#7ee787','#5fd8ff','#b06cff']) });
+  }
+}
+function noteType(t){
+  if (seenTypes[t.name]) return;
+  seenTypes[t.name] = 1;
+  if (Object.keys(seenTypes).length >= LIZARD_TYPES.length) award('roster');
+}
+
+function makePaddle(){
+  return { x: W/2, y: H - 74, w: 150, h: 20, base: 150, vx: 0, kx: 0,
+           wideT: 0, shrinkT: 0, stickyT: 0, laserT: 0, wob: 0, slimeT: 0 };
+}
+function ballSpeed(){
+  return Math.min(780, 358 + (level-1)*20 + speedBonus);
+}
+let slowT = 0;
+function speedMul(){ return slowT > 0 ? 0.6 : 1; }
+
+function newBall(x, y, ang, ty){
+  const T = ty || pick(LIZARD_TYPES);
+  noteType(T);
+  const s = ballSpeed() * speedMul() * (T.spd || 1);
+  return { x, y, r: 9 * (T.rmul || 1), vx: Math.sin(ang)*s, vy: -Math.cos(ang)*s,
+           rot: 0, stuck: false, off: 0, trail: [],
+           ty: T, mimic: null, blink: 0, blinkT: rand(1.5, 4) };
+}
+// how fast THIS lizard rolls, given who it is and what's active
+function speedFor(b){ return ballSpeed() * speedMul() * (tr(b).spd || 1); }
+
+function buildLevel(){
+  bricks = [];
+  const def = levelDef();
+  const map = def.map;
+  waterBase = def.water != null ? def.water : H + 80;
+  waterTide = def.tide || 0;
+  waterSurf = waterBase;
+  fieldBottom = BRICK_TOP + map.length*SUB*(BH+3);
+  bubbles.length = 0;
+  levelClean = true;
+  snakes = []; venom = []; snakeT = rand(6, 12);
+  spawnDivers();
+  const cycle = Math.floor((level - 1) / LEVELS.length); // endless hp bump
+  for (let r = 0; r < map.length; r++){
+    const row = map[r];
+    for (let c = 0; c < MAPW; c++){
+      const ch = row[c];
+      if (!ch || ch === '.' || ch === ' ') continue;
+      const t = TIER[ch]; if (!t) continue;
+      let hp = t.hp;
+      if (cycle > 0 && !t.solid && isFinite(hp)) hp = Math.min(4, hp + (cycle >= 2 ? 1 : 0));
+      for (let sy = 0; sy < SUB; sy++){
+        for (let sx = 0; sx < SUB; sx++){
+          bricks.push({
+            x: FIELD_X + (c*SUB + sx)*BW,
+            y: BRICK_TOP + (r*SUB + sy)*(BH+3),
+            w: BW - 2, h: BH,
+            hp, max: hp, ch, tier: t, alive: true, flash: 0, wig: rand(0,TAU)
+          });
+        }
+      }
+    }
+  }
+}
+function breakableLeft(){
+  let n = 0;
+  for (const b of bricks) if (b.alive && !b.tier.solid) n++;
+  return n;
+}
+
+function resetRound(keepPowers){
+  balls = []; lasers = []; drops.length = 0;
+  if (!keepPowers){
+    paddle.wideT = paddle.shrinkT = paddle.stickyT = paddle.laserT = 0;
+    slowT = 0; shield = false;
+    carryBalls.length = 0;
+  }
+  if (!keepPowers) snorkelT = 0;
+  const b = newBall(paddle.x, paddle.y - 16, 0);
+  b.stuck = true; b.off = 0;
+  balls.push(b);
+  // whoever was stuck to the tongue at the buzzer comes along to the next block
+  const extras = carryBalls.slice(0, 4);
+  carryBalls.length = 0;
+  extras.forEach((c, i) => {
+    const e = newBall(paddle.x, paddle.y - 16, 0, c.ty);
+    e.stuck = true;
+    e.spicy = c.spicy; e.ghost = c.ghost;
+    e.off = clamp((i % 2 ? 1 : -1) * (26 + ((i/2)|0)*26), -paddle.w/2 + 10, paddle.w/2 - 10);
+    balls.push(e);
+  });
+  if (extras.length) popText(paddle.x, paddle.y - 52, '+' + extras.length + ' STILL STUCK!', '#c792ea');
+  toast(b.ty.name + ' · ' + b.ty.trait);
+  combo = 0;
+  state = 'serve'; stateT = 0;
+}
+function startGame(){
+  level = 1; score = 0; lives = 3; speedBonus = 0; comboBest = 0;
+  sun = SUN_START; sunGain = 0; sunFlash = 0; tickT = 0;
+  parts = []; drops = []; pops = []; confetti = [];
+  boomCount = 0; levelClean = true; seenTypes = {}; freshBadges = []; snakesBit = 0; snakeZoo = {};
+  paddle = makePaddle();
+  hostType = pick(LIZARD_TYPES);
+  buildLevel(); resetRound(false);
+  sfx.serve();
+}
+
+//=============================== input =====================================
+const keys = {};
+let pointerX = null, pointerActive = false;
+
+function toWorldX(cx){ return (cx - offX) / scale; }
+
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  if ([' ','arrowleft','arrowright','arrowup','arrowdown'].includes(k)) e.preventDefault();
+  actx();
+  if (k === 'm'){ A.muted = !A.muted; toast(A.muted ? 'MUTED' : 'SOUND ON'); }
+  if (k === 'w'){ setSwim(!swim); return; }
+  if (k === 'p' || k === 'escape'){
+    if (state === 'play' || state === 'serve') state = 'paused';
+    else if (state === 'paused') state = balls.some(b => b.stuck) ? 'serve' : 'play';
+  }
+  if (k === 'r' && (state === 'gameover' || state === 'paused')) startGame();
+  if (state === 'title' && (k === ' ' || k === 'enter')) startGame();
+  else if (state === 'gameover' && (k === ' ' || k === 'enter')) startGame();
+  else if (k === ' ') action();
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+function onMove(cx){ pointerX = toWorldX(cx); pointerActive = true; }
+cvs.addEventListener('mousemove', e => onMove(e.clientX));
+cvs.addEventListener('mousedown', e => { onMove(e.clientX); actx(); tap(); });
+cvs.addEventListener('touchstart', e => { e.preventDefault(); onMove(e.touches[0].clientX); actx(); tap(); }, {passive:false});
+cvs.addEventListener('touchmove',  e => { e.preventDefault(); onMove(e.touches[0].clientX); }, {passive:false});
+
+function tap(){
+  if (state === 'title' || state === 'gameover') { startGame(); return; }
+  if (state === 'paused') { state = 'play'; return; }
+  action();
+}
+// done reading? get on with it
+function skipFact(){
+  if (state === 'levelclear' && stateT > 1.2) stateT = 6.5;
+}
+function action(){
+  skipFact();
+  if (state === 'serve'){
+    let launched = false;
+    for (const b of balls) if (b.stuck){
+      b.stuck = false;
+      const ang = clamp(b.off / (paddle.w/2), -1, 1) * 0.5;
+      const s = speedFor(b);
+      b.vx = Math.sin(ang)*s; b.vy = -Math.cos(ang)*s;
+      launched = true;
+    }
+    if (launched){ state = 'play'; sfx.serve(); }
+  } else if (state === 'play'){
+    for (const b of balls) if (b.stuck){
+      b.stuck = false;
+      const ang = clamp(b.off / (paddle.w/2), -1, 1) * 0.55;
+      const s = speedFor(b);
+      b.vx = Math.sin(ang)*s; b.vy = -Math.cos(ang)*s;
+      sfx.serve();
+    }
+  }
+}
+
+//=============================== fx ========================================
+function burst(x, y, n, c1, c2, spread, shape){
+  for (let i = 0; i < n; i++){
+    if (parts.length > 900) break;
+    const a = rand(0, TAU), sp = rand(40, spread || 260);
+    parts.push({ x, y, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp - 40,
+      life: rand(0.35, 0.85), max: 0.85, size: rand(2, 5),
+      col: Math.random() < 0.5 ? c1 : c2, spin: rand(-8,8), rot: rand(0,TAU),
+      shape: shape || 'shard' });
+  }
+}
+function popText(x, y, txt, col){
+  pops.push({ x, y, txt, col: col || '#fff', life: 0.85, vy: -46 });
+}
+function toast(txt){ banner = { txt, life: 1.1 }; }
+function addShake(v){ shake = Math.min(16, shake + v); }
+
+function spawnBubble(x, y, r, vy){
+  if (bubbles.length > 300) return;
+  bubbles.push({ x, y, r, vy: vy || rand(-78, -34), ph: rand(0,TAU), life: rand(1.4, 3.4) });
+}
+function splash(x, y, k){
+  sfx.splash();
+  for (let i = 0; i < 12; i++){
+    if (parts.length > 900) break;
+    parts.push({ x: x + rand(-9,9), y, vx: rand(-140,140), vy: rand(-300,-70)*k,
+      life: rand(0.3,0.62), max: 0.62, size: rand(1.6,3.8),
+      col: Math.random() < 0.5 ? '#c4f1ff' : '#5fd8ff',
+      spin: rand(-6,6), rot: 0, shape: 'scale' });
+  }
+  for (let i = 0; i < 4; i++) spawnBubble(x + rand(-12,12), y + rand(8,30), rand(2,4.5));
+}
+// snorkellers keep to the open water below the blocks
+function diverTop(){ return Math.max(waterSurf + 34, fieldBottom + 26); }
+function spawnDivers(){
+  divers = [];
+  if (!hasWater()) return;
+  const n = 2 + ((Math.random()*2)|0);
+  const top = Math.min(diverTop(), H - 90);
+  for (let i = 0; i < n; i++){
+    divers.push({ x: rand(70, W-70), y: rand(top, H - 74),
+      ty: pick(LIZARD_TYPES), dir: Math.random() < 0.5 ? -1 : 1,
+      sp: rand(36, 74), ph: rand(0,TAU), s: rand(0.8,1.2), cd: 0, bub: rand(0,1) });
+  }
+}
+function updateWater(dt){
+  waterSurf = waterBase + (waterTide ? Math.sin(time*0.32)*waterTide : 0);
+  for (let i = bubbles.length-1; i >= 0; i--){
+    const u = bubbles[i];
+    u.y += u.vy*dt; u.x += Math.sin(time*3 + u.ph)*16*dt; u.life -= dt;
+    if (u.life <= 0 || u.y < waterSurf){ bubbles.splice(i,1); continue; }
+  }
+  if (!hasWater()) return;
+  // the tank breathes on its own
+  if (Math.random() < dt*7) spawnBubble(rand(20, W-20), H - rand(4, 40), rand(1.4, 4));
+
+  for (const d of divers){
+    d.x += d.dir * d.sp * dt;
+    d.cd = Math.max(0, d.cd - dt);
+    if (d.x < 48 && d.dir < 0) d.dir = 1;
+    if (d.x > W - 48 && d.dir > 0) d.dir = -1;
+    const top = Math.min(diverTop(), H - 90);
+    d.y = clamp(d.y, top, H - 62);
+    d.bub -= dt;
+    if (d.bub <= 0){ d.bub = rand(0.4, 1.1); spawnBubble(d.x - d.dir*4, d.y - 12, rand(1.6,3.2)); }
+    // bump a snorkeller and he'll high-five you on the way past
+    if (d.cd > 0) continue;
+    for (const b of balls){
+      if (b.stuck || b.gone) continue;
+      if (Math.abs(b.x - d.x) > 17*d.s + b.r || Math.abs(b.y - d.y) > 10*d.s + b.r) continue;
+      d.cd = 1.6;
+      const pts = addScore(150 * comboMult(), d.x, d.y - 24);
+      popText(d.x, d.y - 24, 'HIGH FIVE +' + pts, '#5fd8ff');
+      for (let i = 0; i < 8; i++) spawnBubble(d.x + rand(-14,14), d.y + rand(-8,8), rand(2,5));
+      burst(d.x, d.y, 8, '#c4f1ff', '#ffb703', 240, 'scale');
+      sfx.hifive();
+      lz.cheer = Math.min(1, lz.cheer + 0.4);
+      award('buddy');
+      break;
+    }
+  }
+}
+
+//=============================== snakes ====================================
+// the guards. they patrol the open water below the blocks, swallow treats,
+// and swat the lizard off course if it brushes their body. the nose is always
+// the weak spot — the thick ones just need more than one bop.
+const SEG_STEP = 13;
+const SNAKE_KINDS = [
+  { id:'yard',  name:'YARD SNAKE',   min:2, hp:1, sp:[72,108],  amp:[15,32], seg:9,  w:11, pts:200,
+    c1:'#8ed977', c2:'#2c6b3c', tell:'plain old trouble' },
+
+  { id:'sea',   name:'SEA SNAKE',    min:2, hp:1, sp:[96,138],  amp:[26,46], seg:10, w:11, pts:240,
+    c1:'#4ecdc4', c2:'#125f63', wet:true, tell:'only shows up flooded' },
+
+  { id:'boa',   name:'CONSTRICTOR',  min:4, hp:3, sp:[42,64],   amp:[8,17],  seg:13, w:18, pts:520,
+    c1:'#e0a21c', c2:'#6b4416', greedy:true, tell:'three bops, and it hunts your treats' },
+
+  { id:'spit',  name:'SPITTER',      min:5, hp:2, sp:[58,86],   amp:[10,21], seg:8,  w:12, pts:420,
+    c1:'#ffd79a', c2:'#8a3d12', spits:true, tell:'rears up and gobs venom at your chair' },
+
+  { id:'whip',  name:'WHIP VIPER',   min:6, hp:1, sp:[132,176], amp:[30,52], seg:7,  w:8,  pts:380,
+    c1:'#ff9f43', c2:'#7a2f10', darty:true, tell:'dashes in fits, tiny target' },
+
+  { id:'adder', name:'SPLIT ADDER',  min:7, hp:2, sp:[70,98],   amp:[16,30], seg:11, w:14, pts:300,
+    c1:'#c792ea', c2:'#5a2a80', splits:true, tell:'kill it and you get two smaller ones' },
+
+  { id:'glass', name:'GLASS SNAKE',  min:8, hp:1, sp:[88,124],  amp:[18,34], seg:9,  w:10, pts:520,
+    c1:'#d3e8ff', c2:'#4b5f96', phases:true, tell:'fades out, and you cannot touch it faded' }
+];
+function snakeCap(){ return Math.min(3, 1 + ((level/4)|0)); }
+function pickSnakeKind(){
+  const pool = SNAKE_KINDS.filter(k => level >= k.min && (!k.wet || hasWater()));
+  return pool.length ? pick(pool) : SNAKE_KINDS[0];
+}
+function makeSnake(k, o){
+  o = o || {};
+  const sm = o.small ? 0.6 : 1;
+  const top = Math.max(hasWater() ? diverTop() : fieldBottom + 34, 210);
+  const dir = o.dir || (Math.random() < 0.5 ? -1 : 1);
+  return { k, dir, small: !!o.small,
+    x: o.x != null ? o.x : (dir > 0 ? -70 : W + 70),
+    base: o.base != null ? o.base : rand(Math.min(top, H - 250), H - 170),
+    sp: rand(k.sp[0], k.sp[1])*(o.small ? 1.3 : 1) + level*2.5,
+    amp: rand(k.amp[0], k.amp[1]), seg: Math.max(4, Math.round(k.seg*sm)),
+    w: k.w*sm, hp: o.small ? 1 : k.hp,
+    ph: rand(0,TAU), wig: rand(2.2, 3.8),
+    flash: 0, cd: 0, fed: 0, rear: 0, spitT: rand(1.4, 2.6), al: 1 };
+}
+// head position, and the travelling wave running down the body
+function snakeY(s, i){
+  return s.base + Math.sin((time - (i*SEG_STEP)/s.sp)*s.wig + s.ph) * s.amp;
+}
+function snakeX(s, i){ return s.x - s.dir*i*SEG_STEP; }
+function snakeSolid(s){ return s.al > 0.35; }
+function headR(s){ return 9 + s.w*0.32; }
+
+function hurtSnake(s, x, y, b){
+  s.hp--;
+  s.flash = 1;
+  if (s.hp > 0){
+    addShake(4);
+    popText(x, y - 22, 'CLANG! ' + s.hp + ' LEFT', '#ffd79a');
+    burst(x, y, 8, s.k.c1, s.k.c2, 240);
+    crunch(0.1, 0.045); tone(210, 0.1, 'square', 0.04, 150);
+    if (b){
+      const nx = b.x - x, ny = b.y - y, d = Math.hypot(nx, ny) || 1;
+      const dot = b.vx*(nx/d) + b.vy*(ny/d);
+      if (dot < 0){ b.vx -= 2*dot*(nx/d); b.vy -= 2*dot*(ny/d); }
+      b.x += (nx/d)*6; b.y += (ny/d)*6;
+    }
+    s.cd = 0.3;
+    return;
+  }
+  killSnake(s, x, y);
+}
+function killSnake(s, x, y){
+  const pts = addScore(s.k.pts * (s.small ? 0.4 : 1) * comboMult(), x, y - 22);
+  popText(x, y - 22, s.k.name + '! +' + pts, '#a8f7b0');
+  burst(x, y, 20, s.k.c1, s.k.c2, 340, 'scale');
+  if (s.fed) popText(x, y - 40, 'DROPPED ' + s.fed + ' TREAT' + (s.fed > 1 ? 'S' : ''), '#ffe97a');
+  for (let i = 0; i < s.fed; i++) spawnDrop(x + rand(-18,18), y);
+  if (submerged(y)) for (let i = 0; i < 10; i++) spawnBubble(x + rand(-16,16), y, rand(2,5));
+  sfx.shatter(); crunch(0.18, 0.05); tone(180, 0.22, 'sawtooth', 0.045, 60);
+  addShake(6);
+  lz.cheer = Math.min(1, lz.cheer + 0.5);
+  const i = snakes.indexOf(s);
+  if (i >= 0) snakes.splice(i, 1);
+  // the adder does not accept defeat gracefully
+  if (s.k.splits && !s.small){
+    popText(x, y + 18, 'IT SPLIT!', '#c792ea');
+    for (const d of [-1, 1]){
+      snakes.push(makeSnake(s.k, { small:true, dir:d, x: x,
+        base: clamp(s.base + d*26, 200, H - 168) }));
+    }
+    tone(520, 0.2, 'triangle', 0.04, 900);
+  }
+  if (!s.small){
+    snakesBit++;
+    snakeZoo[s.k.id] = 1;
+    if (snakesBit >= 5) award('charm');
+    if (Object.keys(snakeZoo).length >= 5) award('zoo');
+  }
+}
+function updateSnakes(dt){
+  snakeT -= dt;
+  if (snakeT <= 0){
+    snakeT = rand(9, 17);
+    if (level >= 2 && snakes.length < snakeCap()){
+      const k = pickSnakeKind();
+      snakes.push(makeSnake(k));
+      toast(k.name + ' ON THE YARD');
+      popText(W/2, 148, k.tell, '#ff9f43');
+      tone(110, 0.3, 'sawtooth', 0.04, 70);
+    }
+  }
+
+  for (let k = snakes.length-1; k >= 0; k--){
+    const s = snakes[k];
+    // the glass snake is only there some of the time
+    s.al = s.k.phases ? 0.12 + 0.88*clamp(0.5 + Math.sin(time*1.15 + s.ph)*0.9, 0, 1) : 1;
+    // the viper travels in surges
+    const spd = s.sp * (s.k.darty ? (1.05 + Math.sin(time*2.4 + s.ph)*0.8) : 1) * (s.rear > 0 ? 0.25 : 1);
+    s.x += s.dir * spd * dt;
+    s.flash = Math.max(0, s.flash - dt*4);
+    s.cd = Math.max(0, s.cd - dt);
+    s.rear = Math.max(0, s.rear - dt);
+    const hx = s.x, hy = snakeY(s, 0);
+    if (submerged(hy) && Math.random() < dt*2) spawnBubble(hx - s.dir*8, hy - 6, rand(1.4,3));
+    if (hx < -90 - s.seg*SEG_STEP || hx > W + 90 + s.seg*SEG_STEP){ snakes.splice(k,1); continue; }
+
+    // the constrictor goes out of its way for a treat
+    if (s.k.greedy && drops.length){
+      let n = null;
+      for (const d of drops) if (!n || Math.abs(d.x - hx) < Math.abs(n.x - hx)) n = d;
+      if (n) s.base = clamp(s.base + clamp(n.y - s.base, -50, 50)*dt*1.1, 200, H - 168);
+    }
+
+    // the spitter stops, rears, and gobs at the lounge chair
+    if (s.k.spits && snakeSolid(s)){
+      s.spitT -= dt;
+      if (s.spitT <= 0 && hx > 50 && hx < W - 50){
+        s.spitT = rand(2.4, 4);
+        s.rear = 0.55;
+        const a = Math.atan2(paddle.y - hy, paddle.x - hx);
+        venom.push({ x: hx + s.dir*12, y: hy, vx: Math.cos(a)*250, vy: Math.sin(a)*250 - 60, life: 5 });
+        tone(680, 0.16, 'sawtooth', 0.035, 180);
+      }
+    }
+
+    // swallows any treat it passes
+    for (let i = drops.length-1; i >= 0; i--){
+      const d = drops[i];
+      if (Math.abs(d.x - hx) > 20 || Math.abs(d.y - hy) > 18) continue;
+      drops.splice(i,1);
+      s.fed++;
+      popText(hx, hy - 20, 'GULP!', '#ff5c5c');
+      tone(300, 0.14, 'sawtooth', 0.035, 90);
+      break;
+    }
+
+    if (!snakeSolid(s)) continue;
+
+    // the ball: nose is the weak spot, the rest of it just swats you away
+    for (const b of balls){
+      if (b.stuck || b.gone) continue;
+      const hr = headR(s);
+      if (Math.abs(b.x - hx) < hr + b.r && Math.abs(b.y - hy) < hr*0.8 + b.r){
+        if (s.cd <= 0) hurtSnake(s, hx, hy, b);
+        break;
+      }
+      if (s.cd > 0) continue;
+      for (let i = 2; i <= s.seg; i++){
+        const sx = snakeX(s, i), sy = snakeY(s, i);
+        const dx = b.x - sx, dy = b.y - sy, d = Math.hypot(dx, dy);
+        if (d > s.w*0.6 + b.r) continue;
+        const nx = dx/(d||1), ny = dy/(d||1);
+        const dot = b.vx*nx + b.vy*ny;
+        if (dot < 0){ b.vx -= 2*dot*nx; b.vy -= 2*dot*ny; }
+        b.x += nx*5; b.y += ny*5;
+        s.cd = 0.45; s.flash = 1;
+        combo = 0;
+        popText(sx, sy - 18, 'HISSS', '#ff5c5c');
+        burst(sx, sy, 6, '#ff5c5c', s.k.c1, 200);
+        sfx.wall(); tone(240, 0.12, 'sawtooth', 0.035, 140);
+        addShake(3);
+        break;
+      }
+    }
+
+    // lasers work too
+    for (let i = lasers.length-1; i >= 0; i--){
+      const L = lasers[i];
+      if (Math.abs(L.x - hx) < 12 && Math.abs(L.y - hy) < 14){
+        lasers.splice(i,1);
+        hurtSnake(s, hx, hy, null);
+        break;
+      }
+    }
+  }
+
+  // venom in the air
+  for (let i = venom.length-1; i >= 0; i--){
+    const v = venom[i];
+    v.vy += 340*dt;
+    v.x += v.vx*dt; v.y += v.vy*dt;
+    v.life -= dt;
+    if (v.y > paddle.y - 10 && v.y < paddle.y + paddle.h + 8 &&
+        Math.abs(v.x - paddle.x) < paddle.w/2 + 6){
+      venom.splice(i,1);
+      paddle.slimeT = 3.2;
+      lzShout('EWW!');
+      toast('SLIMED! THE CHAIR IS STICKY');
+      burst(v.x, paddle.y, 14, '#9ef01a', '#5a8a00', 220, 'scale');
+      sfx.bad(); addShake(5); flash = Math.max(flash, 0.3);
+      continue;
+    }
+    if (v.life <= 0 || v.y > H + 20 || v.x < -20 || v.x > W + 20){
+      if (v.y >= H - 6) burst(v.x, H - 6, 8, '#9ef01a', '#5a8a00', 160, 'scale');
+      venom.splice(i,1);
+    }
+  }
+}
+function drawSnakes(){
+  for (const s of snakes){
+    const k = s.k;
+    ctx.save();
+    ctx.globalAlpha = s.al;
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    // body, tapering to the tail
+    for (let i = s.seg; i >= 1; i--){
+      const x1 = snakeX(s, i), y1 = snakeY(s, i);
+      const x0 = snakeX(s, i-1), y0 = snakeY(s, i-1);
+      const t = 1 - i/(s.seg+1);
+      ctx.strokeStyle = i % 2 ? k.c1 : k.c2;
+      ctx.lineWidth = s.w*0.35 + t*s.w;
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x0, y0); ctx.stroke();
+    }
+    // the constrictor's diamonds
+    if (k.greedy){
+      ctx.fillStyle = 'rgba(30,20,6,.45)';
+      for (let i = 1; i < s.seg; i += 2){
+        const x = snakeX(s, i), y = snakeY(s, i);
+        ctx.beginPath();
+        ctx.moveTo(x, y - 6); ctx.lineTo(x + 5, y); ctx.lineTo(x, y + 6); ctx.lineTo(x - 5, y);
+        ctx.closePath(); ctx.fill();
+      }
+    }
+    // the glass snake's seams, visible even when it is not
+    if (k.phases){
+      ctx.globalAlpha = Math.min(1, s.al + 0.18);
+      ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = s.seg; i >= 0; i--){
+        const x = snakeX(s, i), y = snakeY(s, i);
+        i === s.seg ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.globalAlpha = s.al;
+    }
+    if (s.flash > 0){
+      ctx.globalAlpha = s.flash*0.8;
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = s.w*0.55;
+      ctx.beginPath();
+      for (let i = s.seg; i >= 0; i--){
+        const x = snakeX(s, i), y = snakeY(s, i);
+        i === s.seg ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.globalAlpha = s.al;
+    }
+
+    // head
+    const hx = s.x, hy = snakeY(s, 0);
+    const ang = Math.atan2(hy - snakeY(s, 1), hx - snakeX(s, 1));
+    ctx.translate(hx, hy); ctx.rotate(ang);
+    const hs = 1 + s.w/26;
+    // the spitter's hood, flared when it rears
+    if (k.spits){
+      const flare = 1 + s.rear*1.3;
+      ctx.fillStyle = k.c2;
+      ctx.beginPath(); ctx.ellipse(-6*hs, 0, 11*hs, 9*hs*flare, 0, 0, TAU); ctx.fill();
+      ctx.fillStyle = 'rgba(255,92,92,.45)';
+      ctx.beginPath(); ctx.ellipse(-7*hs, 0, 6*hs, 5*hs*flare, 0, 0, TAU); ctx.fill();
+    }
+    const hg = ctx.createLinearGradient(0, -8*hs, 0, 8*hs);
+    hg.addColorStop(0, k.c1); hg.addColorStop(1, k.c2);
+    ctx.fillStyle = hg;
+    ctx.beginPath(); ctx.ellipse(0, 0, 13*hs, 8*hs, 0, 0, TAU); ctx.fill();
+    // the weak spot, glinting
+    ctx.fillStyle = 'rgba(255,92,92,' + (0.55 + Math.sin(time*7)*0.25) + ')';
+    ctx.beginPath(); ctx.arc(7*hs, 0, 2.6*hs, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#ffe97a';
+    ctx.beginPath(); ctx.arc(2*hs, -3.4*hs, 2.2*hs, 0, TAU); ctx.arc(2*hs, 3.4*hs, 2.2*hs, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#10231b';
+    ctx.beginPath(); ctx.arc(2.7*hs, -3.4*hs, 1*hs, 0, TAU); ctx.arc(2.7*hs, 3.4*hs, 1*hs, 0, TAU); ctx.fill();
+    // hit pips for anything that takes more than one
+    if (s.hp > 1){
+      ctx.fillStyle = 'rgba(255,255,255,.85)';
+      for (let i = 0; i < s.hp; i++){
+        ctx.beginPath(); ctx.arc(-2*hs - i*5, -10*hs, 1.7, 0, TAU); ctx.fill();
+      }
+    }
+    // forked tongue, flicking
+    if (Math.sin(time*6 + s.ph) > 0.4){
+      ctx.strokeStyle = '#ff5c9e'; ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(12*hs, 0); ctx.lineTo(20*hs, 0);
+      ctx.moveTo(20*hs, 0); ctx.lineTo(24*hs, -3);
+      ctx.moveTo(20*hs, 0); ctx.lineTo(24*hs, 3);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+function drawVenom(){
+  for (const v of venom){
+    ctx.save();
+    ctx.translate(v.x, v.y);
+    ctx.shadowColor = '#9ef01a'; ctx.shadowBlur = 10;
+    ctx.fillStyle = '#9ef01a';
+    ctx.beginPath(); ctx.ellipse(0, 0, 4.4, 6.2, Math.atan2(v.vy, v.vx) - Math.PI/2, 0, TAU); ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = 'rgba(255,255,255,.6)';
+    ctx.beginPath(); ctx.arc(-1.2, -1.8, 1.3, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+}
+
+//=============================== collide ===================================
+// doubles every 5 unbroken hits: 1,2,4,8,16,32,64,128
+function comboMult(){ return Math.min(128, Math.pow(2, Math.floor(combo / 5))); }
+
+// the ghost pepper going off. no chain reactions — it only blows once per bite.
+function explode(cx, cy){
+  sfx.boom();
+  addShake(10);
+  flash = Math.max(flash, 0.42);
+  burst(cx, cy, 26, '#b06cff', '#e0b4ff', 430, 'scale');
+  burst(cx, cy, 12, '#ffffff', '#ff9f43', 320);
+  if (submerged(cy)) for (let i = 0; i < 16; i++) spawnBubble(cx + rand(-26,26), cy + rand(-10,10), rand(2.5,7));
+  const RX = BW*3.2, RY = (BH+3)*2.7;
+  for (const nb of bricks){
+    if (!nb.alive || nb.tier.solid) continue;
+    const ncx = nb.x + nb.w/2, ncy = nb.y + nb.h/2;
+    if (Math.abs(ncx - cx) > RX || Math.abs(ncy - cy) > RY) continue;
+    nb.hp -= 3; nb.flash = 1;
+    if (nb.hp <= 0){
+      nb.alive = false;
+      addScore(nb.tier.pts);
+      burst(ncx, ncy, 7, nb.tier.c1, nb.tier.c2, 260);
+    }
+  }
+  boomCount++;
+  award('ghost');
+  if (boomCount >= 10) award('demo');
+}
+
+function hitBrick(b, brick, dmg){
+  brick.hp -= dmg;
+  brick.flash = 1;
+  const cx = brick.x + brick.w/2, cy = brick.y + brick.h/2;
+  if (brick.hp <= 0){
+    brick.alive = false;
+    combo++;
+    comboBest = Math.max(comboBest, combo);
+    const T = tr(b);
+    const mult = comboMult();
+    const pts = addScore(brick.tier.pts * mult * (T.pmul || 1), cx, cy);
+    speedBonus += 0.22;
+    lz.cheer = Math.min(1, lz.cheer + 0.3);
+    burst(cx, cy, 10, brick.tier.c1, brick.tier.c2, 300);
+    sfx.shatter();
+    addShake(2.4);
+    if (mult > 1) popText(cx, cy, '+' + pts + ' x' + mult, '#ffe97a');
+    else popText(cx, cy, '+' + pts, '#dff7ea');
+    // every 5 in a chain the multiplier DOUBLES — the whole game is here
+    if (combo > 1 && combo % 5 === 0){
+      lzShout(shout('combo'));
+      flash = Math.max(flash, 0.28);
+      addShake(5);
+      melody([523 + combo*8, 784 + combo*8, 1047 + combo*8], 0.05);
+      popText(cx, cy - 18, 'x' + comboMult() + ' !', '#ff9f43');
+    }
+    if (combo >= 30) award('chain');
+    // DARLING leaves sparkles behind her
+    if (T.sparkle) burst(cx, cy, 7, '#ffffff', '#f7c4f7', 220, 'heart');
+    if (submerged(cy)) for (let i = 0; i < 5; i++) spawnBubble(cx + rand(-8,8), cy, rand(1.6,4));
+    // the ghost pepper takes the whole neighbourhood, not just the neighbours.
+    // it is good for exactly one bite, so pick the block you want gone.
+    if (b && b.ghost){
+      b.ghost = false;
+      explode(cx, cy);
+      popText(cx, cy - 34, 'GHOST PEPPER!', '#b06cff');
+    }
+
+    // BOOM takes the neighbours with it
+    if (T.boom){
+      burst(cx, cy, 14, '#ff7ab6', '#ffd1e6', 340, 'heart');
+      addShake(5); crunch(0.14, 0.05);
+      for (const nb of bricks){
+        if (!nb.alive || nb === brick || nb.tier.solid) continue;
+        const ncx = nb.x + nb.w/2, ncy = nb.y + nb.h/2;
+        if (Math.abs(ncx - cx) > BW*1.7 || Math.abs(ncy - cy) > (BH+3)*1.7) continue;
+        nb.hp -= 1; nb.flash = 1;
+        if (nb.hp <= 0){
+          nb.alive = false;
+          addScore(nb.tier.pts);
+          burst(ncx, ncy, 6, nb.tier.c1, nb.tier.c2, 220);
+        }
+      }
+    }
+
+    // fun stuff falls more the hotter you are, and LUCKY doubles it
+    const dropChance = (0.26 + Math.min(0.34, combo * 0.012)) * (T.lucky ? 2 : 1);
+    if (brick.tier.drop || Math.random() < dropChance) spawnDrop(cx, cy);
+  } else {
+    burst(cx, cy, 5, brick.tier.c1, brick.tier.c2, 150);
+    sfx.brick(brick.max - brick.hp);
+    addShake(1.2);
+  }
+}
+
+function spawnDrop(x, y){
+  let r = Math.random() * POW_TOTAL, p = POWERS[0];
+  for (const q of POWERS){ if (r < q.w){ p = q; break; } r -= q.w; }
+  drops.push({ x, y, vy: 118, p, rot: 0, bob: rand(0,TAU) });
+}
+
+function overlapsBrick(b, brick){
+  const cx = clamp(b.x, brick.x, brick.x + brick.w);
+  const cy = clamp(b.y, brick.y, brick.y + brick.h);
+  const dx = b.x - cx, dy = b.y - cy;
+  return dx*dx + dy*dy <= b.r*b.r;
+}
+
+function reflectBrick(b, brick){
+  const cx = clamp(b.x, brick.x, brick.x + brick.w);
+  const cy = clamp(b.y, brick.y, brick.y + brick.h);
+  const dx = b.x - cx, dy = b.y - cy;
+  if (dx*dx + dy*dy > b.r*b.r) return false;
+  if (dx === 0 && dy === 0){
+    const bcx = brick.x + brick.w/2, bcy = brick.y + brick.h/2;
+    if (Math.abs(b.x - bcx) / brick.w > Math.abs(b.y - bcy) / brick.h){
+      b.vx = -b.vx; b.x = b.x < bcx ? brick.x - b.r : brick.x + brick.w + b.r;
+    } else {
+      b.vy = -b.vy; b.y = b.y < bcy ? brick.y - b.r : brick.y + brick.h + b.r;
+    }
+    return true;
+  }
+  const d = Math.hypot(dx, dy) || 1;
+  const push = b.r - d + 0.2;
+  if (Math.abs(dx) > Math.abs(dy)){
+    b.vx = -b.vx; b.x += (dx/d) * push;
+  } else {
+    b.vy = -b.vy; b.y += (dy/d) * push;
+  }
+  return true;
+}
+
+function enforceAngle(b){
+  const s = Math.hypot(b.vx, b.vy) || 1;
+  const minVy = 0.24 * s;
+  if (Math.abs(b.vy) < minVy){
+    b.vy = (b.vy < 0 ? -1 : 1) * minVy;
+    const need = Math.max(0, s*s - b.vy*b.vy);
+    b.vx = (b.vx < 0 ? -1 : 1) * Math.sqrt(need);
+  }
+}
+
+// gear or gills: who actually enjoys being down there
+function waterMul(b){ return (snorkelT > 0 || tr(b).amph) ? 1.14 : 0.78; }
+
+function stepBall(b, dt){
+  if (b.stuck){
+    b.x = paddle.x + b.off; b.y = paddle.y - b.r - 6;
+    return;
+  }
+  if (hasWater()){
+    const under = b.y > waterSurf;
+    if (under !== !!b.wet){
+      b.wet = under;
+      splash(b.x, waterSurf, under ? 1 : 0.65);
+    }
+    // thick water drags, and pushes back against a dive
+    const want = speedFor(b) * (under ? waterMul(b) : 1);
+    const cur = Math.hypot(b.vx, b.vy) || 1;
+    const ns = cur + (want - cur) * Math.min(1, dt*3.5);
+    if (under && b.vy > 0) b.vy -= 170*dt;
+    const m = Math.hypot(b.vx, b.vy) || 1;
+    b.vx = b.vx/m*ns; b.vy = b.vy/m*ns;
+    if (under){
+      b.bub = (b.bub || 0) - dt;
+      if (b.bub <= 0){ b.bub = 0.07; spawnBubble(b.x + rand(-4,4), b.y - b.r, rand(1.5,3.4)); }
+    }
+  }
+  const sp = Math.hypot(b.vx, b.vy);
+  const steps = Math.max(1, Math.ceil(sp * dt / 3));
+  const sdt = dt / steps;
+  for (let i = 0; i < steps; i++){
+    b.x += b.vx * sdt; b.y += b.vy * sdt;
+    b.rot += b.vx * sdt * 0.045;
+
+    if (b.x - b.r < 0){ b.x = b.r; b.vx = -b.vx; sfx.wall(); burst(0, b.y, 3, '#9fe8c0', '#5fbf94', 120); addShake(1); }
+    else if (b.x + b.r > W){ b.x = W - b.r; b.vx = -b.vx; sfx.wall(); burst(W, b.y, 3, '#9fe8c0', '#5fbf94', 120); addShake(1); }
+    if (b.y - b.r < 58){ b.y = 58 + b.r; b.vy = -b.vy; sfx.wall(); burst(b.x, 58, 4, '#ffe9a8', '#e0a21c', 140); addShake(1); }
+
+    for (const brick of bricks){
+      if (!brick.alive) continue;
+      if (Math.abs(brick.x + brick.w/2 - b.x) > brick.w/2 + b.r + 2) continue;
+      if (Math.abs(brick.y + brick.h/2 - b.y) > brick.h/2 + b.r + 2) continue;
+      if (!overlapsBrick(b, brick)) continue;
+      const T = tr(b);
+      if (brick.tier.solid){
+        reflectBrick(b, brick);
+        sfx.wall(); addShake(1.6); burst(b.x, b.y, 4, '#8aa79a', '#4c5e55', 150);
+        break;
+      }
+      // SPICY: one bite takes any block down, however thick
+      const dmg = (b.spicy || b.ghost) ? 999 : (T.dmg || 1);
+      // PIERCE: if this hit kills the block, keep going straight through it
+      if (!(T.pierce && brick.hp - dmg <= 0)) reflectBrick(b, brick);
+      hitBrick(b, brick, dmg);
+      break;
+    }
+
+    // paddle
+    if (b.vy > 0 && b.y + b.r >= paddle.y && b.y - b.r <= paddle.y + paddle.h){
+      if (b.x >= paddle.x - paddle.w/2 - b.r && b.x <= paddle.x + paddle.w/2 + b.r){
+        b.y = paddle.y - b.r - 0.1;
+        const t = clamp((b.x - paddle.x) / (paddle.w/2), -1, 1);
+        const ang = t * 1.05;
+        const s = speedFor(b);
+        b.vx = Math.sin(ang)*s + paddle.vx*0.14;
+        b.vy = -Math.abs(Math.cos(ang)*s);
+        const m = Math.hypot(b.vx, b.vy) || 1;
+        b.vx = b.vx/m*s; b.vy = b.vy/m*s;
+        enforceAngle(b);
+        combo = 0;
+        paddle.wob = 1;
+        lz.swat = 1;
+        if (b.ty.mimic){
+          b.mimic = pick(LIZARD_TYPES.filter(t => !t.mimic));
+          popText(b.x, paddle.y - 34, b.mimic.trait, b.mimic.glow);
+        }
+        if (Math.random() < 0.3) lzShout(shout('hit'));
+        sfx.paddle();
+        addShake(1.4);
+        burst(b.x, paddle.y, 5, '#ffd79a', '#7ee787', 150);
+        if (paddle.stickyT > 0){ b.stuck = true; b.off = clamp(b.x - paddle.x, -paddle.w/2+8, paddle.w/2-8); }
+      }
+    }
+    enforceAngle(b);
+    if (b.y - b.r > H) { b.gone = true; break; }
+  }
+  b.trail.push({ x: b.x, y: b.y });
+  if (b.trail.length > 12) b.trail.shift();
+}
+
+//=============================== powerups ==================================
+function applyPower(p){
+  switch(p.t){
+    case 'wide':   paddle.wideT = 16; paddle.shrinkT = 0; break;
+    case 'shrink': paddle.shrinkT = 11; paddle.wideT = 0; break;
+    case 'sticky': paddle.stickyT = 14; break;
+    case 'laser':  paddle.laserT = 12; break;
+    // basking is literally lying in the sun, so it buys a stretch of daylight
+    case 'slow':   slowT = 9; sun = Math.min(SUN_CAP, sun + 8); sunGain = 1.6; rescale(); break;
+    case 'shield': shield = true; break;
+    case 'life':   lives++; break;
+    case 'fast':   speedBonus += 55; rescale(); break;
+    case 'spicy': {
+      const fresh = balls.filter(x => !x.gone && !x.spicy);
+      const t = fresh.length ? pick(fresh) : balls.find(x => !x.gone);
+      if (t){
+        t.spicy = true;
+        burst(t.x, t.y, 16, '#ff9f43', '#ffe97a', 300, 'scale');
+        popText(t.x, t.y - 18, t.ty.name + ' IS FIRED UP!', '#ff9f43');
+      }
+      break;
+    }
+    // the cricket that ate the ghost pepper: goes to whoever is already sweating.
+    // one loaded bite, then it's out of their system.
+    case 'ghost': {
+      const hot = balls.filter(x => !x.gone && x.spicy && !x.ghost);
+      const cold = balls.filter(x => !x.gone && !x.ghost);
+      const t = hot.length ? pick(hot) : (cold.length ? pick(cold) : null);
+      if (t){
+        const upgrade = !!t.spicy;
+        t.ghost = true;
+        burst(t.x, t.y, 24, '#b06cff', '#e0b4ff', 340, 'scale');
+        burst(t.x, t.y, 8, '#ffffff', '#ff9f43', 260);
+        popText(t.x, t.y - 18, upgrade ? t.ty.name + ' WENT NUCLEAR!' : t.ty.name + ' ATE THE GHOST!', '#b06cff');
+        popText(t.x, t.y - 36, 'ONE BITE, ONE CRATER', '#e0b4ff');
+        addShake(6); sfx.boom();
+      }
+      break;
+    }
+    case 'snorkel': {
+      snorkelT = 15;
+      for (const b of balls){
+        burst(b.x, b.y, 10, '#5fd8ff', '#c4f1ff', 220, 'scale');
+        for (let i = 0; i < 5; i++) spawnBubble(b.x + rand(-10,10), b.y + rand(-6,6), rand(2,4.5));
+      }
+      rescale();
+      break;
+    }
+    case 'multi': {
+      const src = balls.filter(b => !b.gone);
+      const from = src.length ? src[0] : null;
+      if (from){
+        for (const d of [-0.5, 0.5]){
+          const a = Math.atan2(from.vx, -from.vy) + d;
+          const nb = newBall(from.x, from.y, 0);
+          const s = speedFor(nb);
+          nb.vx = Math.sin(a)*s; nb.vy = -Math.cos(a)*s;
+          balls.push(nb);
+        }
+      }
+      break;
+    }
+  }
+  if (p.good) sfx.good(); else sfx.bad();
+  lzShout(p.good ? shout('pow') : 'UH OH');
+  lz.cheer = Math.min(1, lz.cheer + (p.good ? 0.7 : 0));
+  toast(p.name);
+  flash = Math.max(flash, p.good ? 0.35 : 0.5);
+}
+function rescale(){
+  for (const b of balls){
+    if (b.stuck) continue;
+    const s = speedFor(b);
+    const m = Math.hypot(b.vx, b.vy) || 1;
+    b.vx = b.vx/m*s; b.vy = b.vy/m*s;
+  }
+}
+
+//=============================== update ====================================
+let overReason = 'lizards';
+function gameOver(reason){
+  overReason = reason;
+  state = 'gameover'; stateT = 0;
+  if (score > high){ high = score; try{ localStorage.setItem('lizardLoungersHigh', String(high)); }catch(e){} }
+  setTimeout(() => reason === 'sun' ? sfx.sundown() : sfx.over(), 320);
+}
+function loseLizard(){
+  lives--;
+  levelClean = false;
+  lzShout(shout('miss'));
+  lz.cheer = 0; lz.swat = 0;
+  sfx.die();
+  addShake(11); flash = Math.max(flash, 0.55);
+  for (let i = 0; i < 26; i++) burst(rand(0,W), H-10, 1, '#ff7a7a', '#ffb454', 300);
+  if (lives <= 0) gameOver('lizards');
+  else resetRound(false);
+}
+// the sun went down with the lizards still in the yard
+function sunDown(){
+  lzShout('THE SUN!');
+  lz.cheer = 0; lz.swat = 0;
+  addShake(14); flash = Math.max(flash, 0.7);
+  for (let i = 0; i < 40; i++) burst(rand(0,W), rand(0,H), 1, '#2a3a52', '#6b5a9e', 240);
+  gameOver('sun');
+}
+
+function update(dt){
+  time += dt;
+  stateT += dt;
+  shake *= Math.pow(0.0016, dt);
+  flash = Math.max(0, flash - dt*2.2);
+  if (banner){ banner.life -= dt; if (banner.life <= 0) banner = null; }
+
+  // particles / pops always animate (nice on menus too)
+  for (let i = parts.length-1; i >= 0; i--){
+    const p = parts[i];
+    p.vy += 520*dt; p.x += p.vx*dt; p.y += p.vy*dt;
+    p.rot += p.spin*dt; p.life -= dt;
+    if (p.life <= 0 || p.y > H + 30) parts.splice(i,1);
+  }
+  for (let i = pops.length-1; i >= 0; i--){
+    const q = pops[i]; q.y += q.vy*dt; q.vy += 40*dt; q.life -= dt;
+    if (q.life <= 0) pops.splice(i,1);
+  }
+  for (let i = confetti.length-1; i >= 0; i--){
+    const q = confetti[i];
+    q.vy += 240*dt; q.x += q.vx*dt; q.y += q.vy*dt; q.rot += q.spin*dt; q.life -= dt;
+    if (q.life <= 0 || q.y > H+40) confetti.splice(i,1);
+  }
+
+  if (badgePop){ badgePop.life -= dt; if (badgePop.life <= 0) badgePop = null; }
+
+  if (state === 'title'){ titleAnim(dt); return; }
+  if (state === 'paused' || state === 'gameover') return;
+
+  updateWater(dt);
+  snorkelT = Math.max(0, snorkelT - dt);
+  if (score >= 25000) award('rich');
+  if (level >= 10) award('sun');
+
+  // the clock only runs while the lizard is actually in the air. standing on
+  // the tongue waiting to serve, or reading the dispatch, is free.
+  sunGain = Math.max(0, sunGain - dt*1.8);
+  sunFlash = Math.max(0, sunFlash - dt*2);
+  if (state === 'play'){
+    sun -= sunDrain() * dt;
+    if (sun <= 10){
+      // heartbeat under ten seconds, doubling up under five
+      tickT -= dt * (sun <= 5 ? 2.4 : 1);
+      if (tickT <= 0){ tickT = 0.5; sfx.tick(sun <= 5); sunFlash = Math.max(sunFlash, 0.5); }
+    }
+    if (sun <= 0){ sun = 0; sunDown(); return; }
+  }
+
+  // paddle control
+  let target = paddle.x;
+  if (pointerActive && pointerX != null) target = pointerX;
+  let kv = 0;
+  if (keys['arrowleft'] || keys['a']) kv -= 1;
+  if (keys['arrowright'] || keys['d']) kv += 1;
+  // venom on the chair makes it sluggish to drag around
+  const slimed = paddle.slimeT > 0;
+  if (kv !== 0){ pointerActive = false; target = paddle.x + kv * (slimed ? 430 : 760) * dt; }
+  const px = paddle.x;
+  paddle.x += (target - paddle.x) * Math.min(1, (slimed ? 8 : 22)*dt);
+  paddle.vx = (paddle.x - px) / Math.max(dt, 1e-4);
+
+  paddle.wideT = Math.max(0, paddle.wideT - dt);
+  paddle.shrinkT = Math.max(0, paddle.shrinkT - dt);
+  paddle.stickyT = Math.max(0, paddle.stickyT - dt);
+  paddle.laserT = Math.max(0, paddle.laserT - dt);
+  paddle.slimeT = Math.max(0, paddle.slimeT - dt);
+  const wasSlow = slowT > 0;
+  slowT = Math.max(0, slowT - dt);
+  if (wasSlow && slowT === 0) rescale();
+
+  const goal = paddle.wideT > 0 ? 232 : paddle.shrinkT > 0 ? 96 : paddle.base;
+  paddle.w += (goal - paddle.w) * Math.min(1, 10*dt);
+  paddle.x = clamp(paddle.x, paddle.w/2, W - paddle.w/2);
+  paddle.wob = Math.max(0, paddle.wob - dt*3.5);
+
+  updateLizard(dt);
+  for (const b of balls){
+    b.blinkT -= dt;
+    if (b.blinkT <= 0){ b.blink = 0.1; b.blinkT = rand(1.5, 4.5); }
+    b.blink = Math.max(0, b.blink - dt);
+  }
+
+  if (state === 'levelclear'){
+    for (const b of balls){ b.y -= 620*dt; b.rot += dt*8; }
+    // long enough to actually read the dispatch, and skippable
+    if (stateT > 6.4){
+      level++;
+      hostType = pick(LIZARD_TYPES);
+      buildLevel(); resetRound(true);
+      toast(levelDef().name + (hasWater() ? ' · FLOODED' : ''));
+    }
+    return;
+  }
+
+  // lasers
+  if (paddle.laserT > 0){
+    laserCd -= dt;
+    if (laserCd <= 0){
+      laserCd = 0.2;
+      lasers.push({ x: paddle.x - paddle.w/2 + 12, y: paddle.y - 6, vy: -620 });
+      lasers.push({ x: paddle.x + paddle.w/2 - 12, y: paddle.y - 6, vy: -620 });
+      sfx.laser();
+    }
+  }
+  for (let i = lasers.length-1; i >= 0; i--){
+    const L = lasers[i];
+    L.y += L.vy*dt;
+    let hit = false;
+    for (const brick of bricks){
+      if (!brick.alive) continue;
+      if (L.x < brick.x || L.x > brick.x + brick.w) continue;
+      if (L.y > brick.y + brick.h || L.y + 14 < brick.y) continue;
+      if (brick.tier.solid){ burst(L.x, L.y, 3, '#8aa79a', '#4c5e55', 120); }
+      else hitBrick(null, brick, 1);
+      hit = true; break;
+    }
+    if (hit || L.y < 50) lasers.splice(i,1);
+  }
+
+  // drops
+  for (let i = drops.length-1; i >= 0; i--){
+    const d = drops[i];
+    // treats sink slowly, so you get a moment to line them up
+    d.y += d.vy * dt * (submerged(d.y) ? 0.55 : 1);
+    d.rot += dt*2.4; d.bob += dt*6;
+    if (d.y > paddle.y - 14 && d.y < paddle.y + paddle.h + 10 &&
+        Math.abs(d.x - paddle.x) < paddle.w/2 + 14){
+      // the crate splinters first, then you learn what was in it
+      burst(d.x, d.y, 10, '#e7d2a2', '#8a6c34', 230);
+      applyPower(d.p);
+      burst(d.x, d.y, 18, d.p.col, '#ffffff', 260, 'scale');
+      popText(d.x, d.y - 10, d.p.name, d.p.col);
+      drops.splice(i,1); continue;
+    }
+    if (d.y > H + 20) drops.splice(i,1);
+  }
+
+  updateSnakes(dt);
+
+  // balls
+  for (const b of balls) stepBall(b, dt);
+  for (let i = balls.length-1; i >= 0; i--){
+    if (!balls[i].gone) continue;
+    if (balls.length === 1 && shield){
+      shield = false;
+      const b = balls[i];
+      b.gone = false; b.y = H - 30; b.vy = -Math.abs(b.vy);
+      toast('SAND NET SAVE!');
+      sfx.good(); addShake(6); flash = 0.4;
+      for (let k = 0; k < 24; k++) burst(rand(0,W), H-16, 1, '#f6e58d', '#ffd79a', 220, 'scale');
+    } else {
+      burst(balls[i].x, H-6, 10, '#ff8a8a', '#ffb454', 200);
+      balls.splice(i,1);
+    }
+  }
+  for (const brick of bricks) brick.flash = Math.max(0, brick.flash - dt*4);
+
+  if (balls.length === 0){ loseLizard(); return; }
+
+  if (breakableLeft() === 0 && state === 'play'){
+    carryBalls = balls.filter(b => b.stuck).map(b => ({ ty: b.ty, spicy: !!b.spicy, ghost: !!b.ghost }));
+    state = 'levelclear'; stateT = 0;
+    fact = pickFact();
+    addScore(250 + level*50);
+    // a cleared block earns a fresh afternoon, so every run starts even
+    sun = Math.max(sun, SUN_START);
+    award('breakout');
+    if (levelClean) award('clean');
+    if (hasWater() && waterBase <= 120) award('deep');
+    sfx.clear();
+    flash = 0.6; addShake(8);
+    for (let i = 0; i < 140; i++){
+      confetti.push({ x: rand(0,W), y: rand(-200,60), vx: rand(-90,90), vy: rand(30,180),
+        life: rand(1.6,3.2), size: rand(3,7), rot: rand(0,TAU), spin: rand(-9,9),
+        col: pick(['#7ee787','#ffd79a','#4ecdc4','#ff9f43','#c792ea','#ffe97a']) });
+    }
+  }
+}
+
+// decorative title-screen sim
+let tBall = { x: 200, y: 400, vx: 210, vy: -170, r: 14, rot: 0, ty: LIZARD_TYPES[0] };
+function titleAnim(dt){
+  tBall.x += tBall.vx*dt; tBall.y += tBall.vy*dt; tBall.rot += tBall.vx*dt*0.03;
+  if (tBall.x < tBall.r || tBall.x > W - tBall.r){ tBall.vx *= -1; tBall.ty = pick(LIZARD_TYPES); }
+  if (tBall.y < 320 || tBall.y > H - 60){ tBall.vy *= -1; tBall.ty = pick(LIZARD_TYPES); }
+  tBall.x = clamp(tBall.x, tBall.r, W - tBall.r);
+  tBall.y = clamp(tBall.y, 320, H - 60);
+}
+
+//=============================== drawing ===================================
+function roundRect(x, y, w, h, r){
+  r = Math.min(r, w/2, h/2);
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.arcTo(x+w, y, x+w, y+h, r);
+  ctx.arcTo(x+w, y+h, x, y+h, r);
+  ctx.arcTo(x, y+h, x, y, r);
+  ctx.arcTo(x, y, x+w, y, r);
+  ctx.closePath();
+}
+
+// three jailbird lizards watching from the cheap seats
+const FANS = [
+  { x:104,   y:H-108, ph:0,   ty: LIZARD_TYPES[1] },
+  { x:W/2,   y:H-96,  ph:1.7, ty: LIZARD_TYPES[3] },
+  { x:W-104, y:H-110, ph:3.3, ty: LIZARD_TYPES[6] }
+];
+
+function drawBackground(){
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#123027');
+  g.addColorStop(0.45, '#0c2019');
+  g.addColorStop(1, '#071410');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+  // the sun of freedom, just past the wall
+  const sunY = 28 + Math.sin(time*0.8)*3;
+  const sg = ctx.createRadialGradient(W/2, sunY, 8, W/2, sunY, 330);
+  sg.addColorStop(0, 'rgba(255,233,122,.42)');
+  sg.addColorStop(0.35, 'rgba(255,190,90,.16)');
+  sg.addColorStop(1, 'rgba(255,160,60,0)');
+  ctx.fillStyle = sg; ctx.fillRect(0, 0, W, 400);
+  ctx.fillStyle = 'rgba(255,246,196,.9)';
+  ctx.beginPath(); ctx.arc(W/2, sunY, 20, 0, TAU); ctx.fill();
+
+  // jail bars behind everything
+  ctx.save();
+  ctx.globalAlpha = 0.1;
+  ctx.fillStyle = '#9fd8bd';
+  for (let x = 26; x < W; x += 58) ctx.fillRect(x, 52, 9, H - 52);
+  ctx.restore();
+
+  // ferns
+  ctx.save();
+  ctx.globalAlpha = 0.13; ctx.strokeStyle = '#5fbf94'; ctx.lineWidth = 5;
+  for (const s of [-1, 1]){
+    const bx = s < 0 ? 20 : W - 20;
+    for (let i = 0; i < 5; i++){
+      ctx.beginPath();
+      ctx.moveTo(bx, H);
+      ctx.quadraticCurveTo(bx + s*(60 + i*26), H - 110 - i*40, bx + s*(20 + i*44), H - 250 - i*46);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // the crowd: fellow inmates, losing their minds when you chain blocks
+  for (const f of FANS){
+    const hop = Math.max(0, Math.sin(time*10 + f.ph)) * (5 + lz.cheer*18) * (0.2 + lz.cheer);
+    const idle = Math.sin(time*1.4 + f.ph) * 2;
+    const wet = submerged(f.y - 20);
+    ctx.save(); ctx.globalAlpha = 0.55;
+    drawStanding(f.x, f.y - hop + idle, 1.15, f.ty, time*1.4 + f.ph, lz.cheer, wet);
+    ctx.restore();
+    if (wet && Math.random() < 0.02) spawnBubble(f.x + rand(-4,4), f.y - 34, rand(1.4,2.8));
+    if (lz.cheer > 0.35){
+      ctx.fillStyle = 'rgba(255,233,122,' + (lz.cheer*0.75) + ')';
+      ctx.font = 'bold 15px system-ui,sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('!', f.x + 14, f.y - hop - 34);
+    }
+  }
+
+  // sand floor
+  const fg = ctx.createLinearGradient(0, H-46, 0, H);
+  fg.addColorStop(0, 'rgba(226,178,104,0)');
+  fg.addColorStop(1, 'rgba(226,178,104,.30)');
+  ctx.fillStyle = fg; ctx.fillRect(0, H-46, W, 46);
+
+  // the wall you break through
+  ctx.strokeStyle = 'rgba(255,225,160,.35)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, 58); ctx.lineTo(W, 58); ctx.stroke();
+}
+
+// the flood: tinted body, wobbling surface, light shafts
+function drawWater(){
+  if (!hasWater()) return;
+  const y = waterSurf;
+  ctx.save();
+  const g = ctx.createLinearGradient(0, y, 0, H);
+  g.addColorStop(0, 'rgba(95,216,255,.13)');
+  g.addColorStop(0.55, 'rgba(38,142,196,.26)');
+  g.addColorStop(1, 'rgba(12,74,120,.46)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, y, W, H - y);
+
+  // shafts of sun coming through the surface
+  ctx.globalAlpha = 0.07;
+  ctx.fillStyle = '#d8f6ff';
+  for (let i = 0; i < 5; i++){
+    const sx = (i*231 + Math.sin(time*0.35 + i)*38) % W;
+    ctx.beginPath();
+    ctx.moveTo(sx, y); ctx.lineTo(sx + 34, y);
+    ctx.lineTo(sx + 112, H); ctx.lineTo(sx + 30, H);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // surface: a bright wobble plus a soft glow under it
+  ctx.beginPath();
+  for (let x = 0; x <= W; x += 10){
+    const yy = y + Math.sin(x*0.045 + time*2.2)*3 + Math.sin(x*0.012 - time*1.3)*2;
+    if (x === 0) ctx.moveTo(x, yy); else ctx.lineTo(x, yy);
+  }
+  ctx.strokeStyle = 'rgba(196,241,255,.6)'; ctx.lineWidth = 2.4; ctx.stroke();
+  ctx.lineTo(W, y + 16); ctx.lineTo(0, y + 16); ctx.closePath();
+  ctx.fillStyle = 'rgba(196,241,255,.12)'; ctx.fill();
+  ctx.restore();
+}
+function drawBubbles(){
+  if (!bubbles.length) return;
+  ctx.save();
+  for (const u of bubbles){
+    const a = clamp(u.life, 0, 1) * 0.75;
+    ctx.globalAlpha = a;
+    ctx.strokeStyle = 'rgba(210,246,255,.9)'; ctx.lineWidth = 1.1;
+    ctx.beginPath(); ctx.arc(u.x, u.y, u.r, 0, TAU); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,.35)';
+    ctx.beginPath(); ctx.arc(u.x - u.r*0.3, u.y - u.r*0.3, u.r*0.34, 0, TAU); ctx.fill();
+  }
+  ctx.restore();
+}
+function drawDivers(){
+  for (const d of divers){
+    ctx.save();
+    ctx.globalAlpha = 0.92;
+    drawSnorkeller(d);
+    ctx.restore();
+    if (d.cd > 1.1){
+      ctx.save();
+      ctx.globalAlpha = clamp((d.cd - 1.1)/0.5, 0, 1);
+      ctx.fillStyle = '#ffe97a';
+      ctx.font = 'bold 13px system-ui,sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('NICE!', d.x, d.y - 26);
+      ctx.restore();
+    }
+  }
+}
+
+function drawBricks(){
+  for (const b of bricks){
+    if (!b.alive) continue;
+    const t = b.tier;
+    const wob = Math.sin(time*2 + b.wig) * 0.6;
+    ctx.save();
+    ctx.translate(b.x, b.y + wob);
+
+    if (t.solid){
+      ctx.fillStyle = '#26302b';
+      roundRect(0, 0, b.w, b.h, 3); ctx.fill();
+      ctx.strokeStyle = '#6d8177'; ctx.lineWidth = 1.6;
+      for (let i = 0; i < 2; i++){
+        const x = b.w*0.34 + i*b.w*0.32;
+        ctx.beginPath(); ctx.moveTo(x, 3); ctx.lineTo(x, b.h-3); ctx.stroke();
+      }
+      ctx.strokeStyle = '#3d4a43'; ctx.lineWidth = 1;
+      roundRect(0.5, 0.5, b.w-1, b.h-1, 3); ctx.stroke();
+      ctx.restore(); continue;
+    }
+
+    const dmg = 1 - (b.hp / b.max);
+    const g = ctx.createLinearGradient(0, 0, 0, b.h);
+    g.addColorStop(0, t.c1); g.addColorStop(1, t.c2);
+    ctx.fillStyle = g;
+    roundRect(0, 0, b.w, b.h, 4); ctx.fill();
+
+    // gloss
+    ctx.fillStyle = 'rgba(255,255,255,.24)';
+    roundRect(2, 1.5, b.w-4, b.h*0.34, 2.5); ctx.fill();
+
+    // cracks as it takes damage
+    if (dmg > 0){
+      ctx.strokeStyle = 'rgba(20,30,26,' + (0.3 + dmg*0.5) + ')';
+      ctx.lineWidth = 1.2;
+      const n = Math.ceil(dmg*2);
+      for (let i = 0; i < n; i++){
+        const sx = 4 + (i*9) % Math.max(2, b.w-8);
+        ctx.beginPath();
+        ctx.moveTo(sx, 2);
+        ctx.lineTo(sx + 3.5, b.h*0.55);
+        ctx.lineTo(sx - 2, b.h - 2);
+        ctx.stroke();
+      }
+    }
+    if (b.ch === 'C'){
+      // coral polyps, waving in whatever current there is
+      ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+      for (let i = 0; i < 3; i++){
+        const px = b.w*(0.25 + i*0.25), sway = Math.sin(time*2.4 + b.wig + i)*1.6;
+        ctx.beginPath();
+        ctx.moveTo(px, b.h - 2);
+        ctx.quadraticCurveTo(px + sway, b.h*0.5, px + sway*1.6, 2.5);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(255,255,255,.55)';
+      for (let i = 0; i < 3; i++){
+        const px = b.w*(0.25 + i*0.25) + Math.sin(time*2.4 + b.wig + i)*2.4;
+        ctx.beginPath(); ctx.arc(px, 2.5, 1.5, 0, TAU); ctx.fill();
+      }
+    }
+    if (b.ch === 'S'){
+      const pulse = 2.6 + Math.sin(time*7 + b.wig)*0.8;
+      ctx.fillStyle = 'rgba(255,255,255,.9)';
+      ctx.beginPath(); ctx.arc(b.w/2, b.h/2, pulse, 0, TAU); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1.2;
+      for (let i = 0; i < 6; i++){
+        const a = i/6*TAU + time;
+        ctx.beginPath();
+        ctx.moveTo(b.w/2 + Math.cos(a)*4.5, b.h/2 + Math.sin(a)*4.5);
+        ctx.lineTo(b.w/2 + Math.cos(a)*6.5, b.h/2 + Math.sin(a)*6.5);
+        ctx.stroke();
+      }
+    }
+    ctx.strokeStyle = 'rgba(0,0,0,.28)'; ctx.lineWidth = 1;
+    roundRect(0.5, 0.5, b.w-1, b.h-1, 4); ctx.stroke();
+
+    if (b.flash > 0){
+      ctx.fillStyle = 'rgba(255,255,255,' + (b.flash*0.75) + ')';
+      roundRect(0, 0, b.w, b.h, 4); ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function drawLizardBall(x, y, r, rot, ty, blink){
+  drawCurled(x, y, r, ty, rot, blink);
+}
+
+// heat haze around whoever swallowed the spicy cricket
+function drawSpicy(b){
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  ctx.strokeStyle = 'rgba(255,159,67,.9)'; ctx.lineWidth = 2;
+  ctx.setLineDash([4, 3]);
+  ctx.beginPath(); ctx.arc(0, 0, b.r + 4 + Math.sin(time*9)*1.2, 0, TAU); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.shadowColor = '#ff9f43'; ctx.shadowBlur = 12;
+  for (let i = 0; i < 3; i++){
+    const a = time*5 + i*TAU/3;
+    const wob = Math.sin(a)*b.r*0.5;
+    ctx.fillStyle = i === 1 ? '#ffe97a' : '#ff9f43';
+    ctx.beginPath();
+    ctx.moveTo(wob - b.r*0.22, -b.r*0.9);
+    ctx.quadraticCurveTo(wob + b.r*0.3, -b.r*1.4, wob, -b.r*1.95);
+    ctx.quadraticCurveTo(wob - b.r*0.3, -b.r*1.4, wob - b.r*0.22, -b.r*0.9);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+// the ghost pepper cricket: cold violet fire, and a fuse you can hear
+function drawGhost(b){
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  const ag = ctx.createRadialGradient(0, 0, b.r*0.3, 0, 0, b.r*2.6);
+  ag.addColorStop(0, 'rgba(176,108,255,.5)');
+  ag.addColorStop(0.6, 'rgba(120,60,220,.18)');
+  ag.addColorStop(1, 'rgba(120,60,220,0)');
+  ctx.fillStyle = ag;
+  ctx.beginPath(); ctx.arc(0, 0, b.r*2.6, 0, TAU); ctx.fill();
+
+  ctx.strokeStyle = 'rgba(224,180,255,.95)'; ctx.lineWidth = 2;
+  ctx.setLineDash([3, 4]);
+  ctx.beginPath(); ctx.arc(0, 0, b.r + 5 + Math.sin(time*13)*1.8, 0, TAU); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(0, 0, b.r + 9 + Math.sin(time*7 + 1)*2.4, 0, TAU); ctx.stroke();
+
+  ctx.shadowColor = '#b06cff'; ctx.shadowBlur = 18;
+  for (let i = 0; i < 4; i++){
+    const a = time*8 + i*TAU/4;
+    const wob = Math.sin(a)*b.r*0.6;
+    ctx.fillStyle = i === 2 ? '#ffffff' : (i % 2 ? '#e0b4ff' : '#8a3dff');
+    ctx.beginPath();
+    ctx.moveTo(wob - b.r*0.26, -b.r*0.9);
+    ctx.quadraticCurveTo(wob + b.r*0.38, -b.r*1.7, wob, -b.r*2.5);
+    ctx.quadraticCurveTo(wob - b.r*0.38, -b.r*1.7, wob - b.r*0.26, -b.r*0.9);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+// mask and tube on the ball itself
+function drawBallGear(b){
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  drawSnorkelGear(b.r*0.12, -b.r*0.26, (b.r/9)*1.45, 1);
+  ctx.restore();
+}
+
+function drawPaddle(){
+  const w = paddle.w, h = paddle.h, x = paddle.x, y = paddle.y;
+  const lean = Math.sin(time*3)*0.6 + paddle.wob*2.2 + lz.brace*3;
+  ctx.save();
+  ctx.translate(x, y);
+
+  // glow states
+  if (paddle.laserT > 0){ ctx.shadowColor = 'rgba(255,159,67,.9)'; ctx.shadowBlur = 16; }
+  else if (paddle.stickyT > 0){ ctx.shadowColor = 'rgba(199,146,234,.9)'; ctx.shadowBlur = 14; }
+  else { ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = 10; }
+
+  // ---- the lounge chair ----
+  ctx.fillStyle = '#3f6f57';
+  ctx.beginPath();
+  ctx.moveTo(-w/2, 2);
+  ctx.lineTo(-w/2 + 26, -20 - lean);
+  ctx.lineTo(-w/2 + 36, -16 - lean);
+  ctx.lineTo(-w/2 + 12, 2);
+  ctx.closePath(); ctx.fill();
+
+  const cg = ctx.createLinearGradient(0, 0, 0, h);
+  cg.addColorStop(0, '#5fd39b'); cg.addColorStop(1, '#2c8f68');
+  ctx.fillStyle = cg;
+  roundRect(-w/2, 0, w, h, 9); ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.save();
+  roundRect(-w/2, 0, w, h, 9); ctx.clip();
+  ctx.fillStyle = 'rgba(255,255,255,.16)';
+  for (let sx = -w/2; sx < w/2; sx += 22) ctx.fillRect(sx, 0, 10, h);
+  ctx.restore();
+
+  if (paddle.stickyT > 0){
+    ctx.fillStyle = 'rgba(199,146,234,.35)';
+    roundRect(-w/2, 0, w, h*0.5, 8); ctx.fill();
+  }
+  // venom, dripping off the good upholstery
+  if (paddle.slimeT > 0){
+    ctx.save();
+    ctx.globalAlpha = clamp(paddle.slimeT/3.2, 0, 1);
+    ctx.fillStyle = 'rgba(158,240,26,.55)';
+    roundRect(-w/2, 0, w, h, 9); ctx.fill();
+    ctx.fillStyle = 'rgba(158,240,26,.8)';
+    for (let i = 0; i < 5; i++){
+      const dx = -w/2 + 14 + i*(w-28)/4;
+      const drip = h + 4 + Math.sin(time*3 + i)*3;
+      ctx.beginPath(); ctx.ellipse(dx, drip, 3, 5.5, 0, 0, TAU); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ---- the resident, who has opinions about all of this ----
+  const sc = clamp(w/150, 0.72, 1.3);
+  const pal = lizPal(hostType);
+  const duck = lz.brace*4 - lz.cheer*5;
+  const armUp = Math.max(lz.swat, lz.cheer);
+  ctx.save();
+  ctx.translate(-w/2 + 34*sc, -6 - lean*0.6 + duck);
+  ctx.lineCap = 'round';
+
+  // tail: lazy wag, hard whip on a save
+  const tailK = Math.sin(time*4)*3 + lz.swat*16 - lz.panic*7;
+  ctx.strokeStyle = pal.g; ctx.lineWidth = 4.5*sc;
+  ctx.beginPath();
+  ctx.moveTo(0, 3);
+  ctx.quadraticCurveTo(-16*sc, 6, -23*sc, -3 - tailK*0.5);
+  ctx.stroke();
+
+  // body
+  const bg = ctx.createLinearGradient(0, -7, 0, 9);
+  bg.addColorStop(0, pal.L); bg.addColorStop(0.5, pal.G); bg.addColorStop(1, pal.d);
+  ctx.fillStyle = bg;
+  ctx.beginPath(); ctx.ellipse(24*sc, 2, 26*sc, 6.5, -0.06, 0, TAU); ctx.fill();
+
+  // legs, kicked out further when startled
+  ctx.strokeStyle = pal.d; ctx.lineWidth = 3*sc;
+  ctx.beginPath();
+  ctx.moveTo(12*sc, 7); ctx.lineTo(10*sc, 12 + lz.panic*4);
+  ctx.moveTo(30*sc, 7); ctx.lineTo(32*sc, 12 + lz.swat*5);
+  ctx.stroke();
+
+  // arm thrown up on a hit
+  ctx.strokeStyle = pal.g; ctx.lineWidth = 3.2*sc;
+  ctx.beginPath();
+  ctx.moveTo(34*sc, 0); ctx.lineTo(38*sc, -6 - armUp*11);
+  ctx.stroke();
+
+  // head
+  ctx.fillStyle = pal.G;
+  ctx.beginPath(); ctx.arc(50*sc, -1, 8*sc, 0, TAU); ctx.fill();
+  ctx.fillStyle = pal.L;
+  ctx.beginPath(); ctx.ellipse(52*sc, -4, 4.5*sc, 2.4*sc, 0, 0, TAU); ctx.fill();
+
+  // crest spikes rise when hyped
+  const crest = 1.5 + lz.cheer*5 + lz.swat*4;
+  ctx.strokeStyle = pal.d; ctx.lineWidth = 2;
+  for (let i = 0; i < 3; i++){
+    const cx2 = 45*sc + i*4*sc;
+    ctx.beginPath(); ctx.moveTo(cx2, -7*sc); ctx.lineTo(cx2 - 1, -7*sc - crest); ctx.stroke();
+  }
+
+  // shades — swapped for a dive mask once the block floods
+  const gear = hasWater() || snorkelT > 0;
+  if (gear){
+    drawSnorkelGear(48*sc, -2, 1.5*sc, 1);
+  } else {
+    ctx.fillStyle = '#14211c';
+    roundRect(45*sc, -4.5, 12*sc, 4.6, 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.5)';
+    ctx.fillRect(46.5*sc, -3.8, 3*sc, 1.4);
+  }
+  // panicking eyes glow through the lenses
+  if (lz.panic > 0.3){
+    ctx.fillStyle = 'rgba(255,92,92,' + lz.panic + ')';
+    ctx.beginPath();
+    ctx.arc(48*sc + lz.eye*1.6, -2.2, 1.5, 0, TAU);
+    ctx.arc(53*sc + lz.eye*1.6, -2.2, 1.5, 0, TAU);
+    ctx.fill();
+  }
+  // mouth open when bracing for impact or firing
+  if (lz.brace > 0.35 || paddle.laserT > 0){
+    ctx.fillStyle = '#14211c';
+    ctx.beginPath(); ctx.ellipse(57*sc, 2.5, 2.6, 2, 0, 0, TAU); ctx.fill();
+  }
+
+  // sticky tongue lashes up at the ball
+  if (lz.tongue > 0.02){
+    const tl = lz.tongue * 48;
+    ctx.strokeStyle = '#ff7ab6'; ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(58*sc, 1);
+    ctx.quadraticCurveTo(58*sc + lz.eye*10, 1 - tl*0.6, 58*sc + lz.eye*18, 1 - tl);
+    ctx.stroke();
+    ctx.fillStyle = '#ff5c5c';
+    ctx.beginPath(); ctx.arc(58*sc + lz.eye*18, 1 - tl, 2.6, 0, TAU); ctx.fill();
+  }
+
+  // the drink, sipped between rallies
+  const sip = Math.sin(time*0.7) > 0.86 ? 3 : 0;
+  ctx.fillStyle = '#ffcf5c';
+  ctx.fillRect(30*sc, -16 + sip, 5, 9);
+  ctx.strokeStyle = '#ff7ab6'; ctx.lineWidth = 1.6;
+  ctx.beginPath(); ctx.moveTo(32*sc, -16 + sip); ctx.lineTo(36*sc, -22 + sip); ctx.stroke();
+  ctx.restore();
+
+  // laser nozzles
+  if (paddle.laserT > 0){
+    ctx.fillStyle = '#ff9f43';
+    ctx.beginPath(); ctx.arc(-w/2 + 12, -3, 3.4, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(w/2 - 12, -3, 3.4, 0, TAU); ctx.fill();
+  }
+
+  // what he has to say about it
+  if (lz.shout && lz.shoutT > 0){
+    ctx.globalAlpha = clamp(lz.shoutT / 0.9, 0, 1);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffe97a';
+    ctx.font = 'bold 14px system-ui,sans-serif';
+    ctx.fillText(lz.shout, 10, -40);
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+
+  // shield / sand net
+  if (shield){
+    ctx.save();
+    ctx.strokeStyle = 'rgba(246,229,141,' + (0.5 + Math.sin(time*6)*0.2) + ')';
+    ctx.lineWidth = 3; ctx.setLineDash([12, 9]);
+    ctx.beginPath(); ctx.moveTo(0, H-16); ctx.lineTo(W, H-16); ctx.stroke();
+    ctx.restore();
+  }
+}
+
+// every parcel is the same sealed cricket box. good or rotten, you find out
+// when it lands on the lounger — so no drop is ever a free decision.
+function drawDrops(){
+  for (const d of drops){
+    ctx.save();
+    ctx.translate(d.x, d.y + Math.sin(d.bob)*2);
+    ctx.rotate(Math.sin(d.rot)*0.28);
+    ctx.shadowColor = 'rgba(214,190,138,.75)'; ctx.shadowBlur = 13;
+    const g = ctx.createLinearGradient(0, -13, 0, 13);
+    g.addColorStop(0, '#e7d2a2'); g.addColorStop(1, '#b7975e');
+    ctx.fillStyle = g;
+    roundRect(-13, -13, 26, 26, 8); ctx.fill();
+    ctx.shadowBlur = 0;
+    // slats and twine, so it reads as a crate rather than a powerup pill
+    ctx.strokeStyle = 'rgba(90,66,30,.5)'; ctx.lineWidth = 1.2;
+    roundRect(-13, -13, 26, 26, 8); ctx.stroke();
+    ctx.strokeStyle = 'rgba(90,66,30,.32)';
+    ctx.beginPath(); ctx.moveTo(0, -13); ctx.lineTo(0, 13);
+    ctx.moveTo(-13, 0); ctx.lineTo(13, 0); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,.3)';
+    roundRect(-10, -10, 20, 7, 3.5); ctx.fill();
+    ctx.fillStyle = '#4a3208';
+    ctx.font = 'bold 15px system-ui,sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('?', 0, 1);
+    ctx.restore();
+  }
+}
+
+function drawParts(){
+  for (const p of parts){
+    const a = clamp(p.life / p.max, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+    ctx.fillStyle = p.col;
+    if (p.shape === 'scale'){
+      ctx.beginPath(); ctx.arc(0, 0, p.size, 0, TAU); ctx.fill();
+    } else if (p.shape === 'heart'){
+      const z = p.size;
+      ctx.beginPath();
+      ctx.arc(-z*0.5, -z*0.3, z*0.6, 0, TAU);
+      ctx.arc(z*0.5, -z*0.3, z*0.6, 0, TAU);
+      ctx.moveTo(-z*1.05, 0); ctx.lineTo(0, z*1.35); ctx.lineTo(z*1.05, 0);
+      ctx.closePath(); ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(-p.size, -p.size); ctx.lineTo(p.size, -p.size*0.3); ctx.lineTo(0, p.size);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+  }
+  for (const q of confetti){
+    ctx.save();
+    ctx.globalAlpha = clamp(q.life, 0, 1);
+    ctx.translate(q.x, q.y); ctx.rotate(q.rot);
+    ctx.fillStyle = q.col;
+    ctx.fillRect(-q.size/2, -q.size/2, q.size, q.size*1.7);
+    ctx.restore();
+  }
+}
+
+function drawHUD(){
+  ctx.save();
+  ctx.fillStyle = 'rgba(4,14,10,.72)';
+  ctx.fillRect(0, 0, W, 76);
+  ctx.strokeStyle = 'rgba(126,231,135,.22)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, 76); ctx.lineTo(W, 76); ctx.stroke();
+
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#7ee787';
+  ctx.font = 'bold 20px system-ui,sans-serif';
+  ctx.fillText(String(score).padStart(6, '0'), 16, 22);
+  ctx.fillStyle = 'rgba(190,220,205,.6)';
+  ctx.font = '11px system-ui,sans-serif';
+  ctx.fillText('BEST ' + high, 16, 40);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd79a';
+  ctx.font = 'bold 15px system-ui,sans-serif';
+  ctx.fillText('CELL BLOCK ' + level + ' · ' + levelDef().name, W/2, 18);
+  if (combo <= 1){
+    ctx.fillStyle = hasWater() ? 'rgba(95,216,255,.85)' : 'rgba(190,220,205,.5)';
+    ctx.font = '11px system-ui,sans-serif';
+    ctx.fillText(hasWater() ? (waterTide ? 'FLOODED · TIDE RUNNING' : 'FLOODED') : 'DRY', W/2, 38);
+  }
+  if (combo > 1){
+    const m = comboMult();
+    ctx.fillStyle = m >= 8 ? '#ff9f43' : '#ffe97a';
+    ctx.font = 'bold ' + (13 + Math.min(9, Math.log2(m)*2)) + 'px system-ui,sans-serif';
+    ctx.fillText('x' + m + '   CHAIN ' + combo + '   NEXT x' + Math.min(128, m*2) + ' IN ' + (5 - combo%5), W/2, 38);
+  }
+
+  drawSunClock();
+
+  // lizards left
+  ctx.textAlign = 'right';
+  for (let i = 0; i < lives; i++){
+    const lx = W - 20 - i*26, ly = 26;
+    ctx.save(); ctx.translate(lx, ly);
+    ctx.fillStyle = '#a5e88c';
+    ctx.beginPath(); ctx.ellipse(0, 0, 9, 5, -0.2, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(7, -2, 3.6, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#8ed977'; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-6, 1); ctx.quadraticCurveTo(-13, 3, -14, -3); ctx.stroke();
+    ctx.fillStyle = '#14211c';
+    ctx.fillRect(5, -4, 5, 2);
+    ctx.restore();
+  }
+
+  // who's rolling right now, and their trick
+  if (balls.length){
+    const b0 = balls[0], T = tr(b0);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = b0.ty.glow;
+    ctx.font = 'bold 13px system-ui,sans-serif';
+    ctx.fillText(b0.ty.name, 16, H - 30);
+    ctx.fillStyle = 'rgba(200,228,212,.8)';
+    ctx.font = '11px system-ui,sans-serif';
+    ctx.fillText((b0.mimic ? 'MIMIC → ' : '') + T.trait + ' · ' + T.tip, 16, H - 14);
+  }
+
+  // active power pills
+  const pills = [];
+  if (paddle.wideT > 0)   pills.push(['BIG', paddle.wideT, '#7ee787']);
+  if (paddle.shrinkT > 0) pills.push(['TINY', paddle.shrinkT, '#ff5c5c']);
+  if (paddle.stickyT > 0) pills.push(['STICKY', paddle.stickyT, '#c792ea']);
+  if (paddle.laserT > 0)  pills.push(['LASER', paddle.laserT, '#ff9f43']);
+  if (slowT > 0)          pills.push(['BASK', slowT, '#8ec7ff']);
+  if (snorkelT > 0)       pills.push(['SNORKEL', snorkelT, '#5fd8ff']);
+  if (balls.some(b => b.ghost)) pills.push(['GHOST x1', 14, '#b06cff']);
+  if (paddle.slimeT > 0)  pills.push(['SLIMED', paddle.slimeT, '#9ef01a']);
+  let pxx = 16;
+  ctx.textAlign = 'left';
+  for (const [name, t, col] of pills){
+    const pw = 62;
+    ctx.fillStyle = 'rgba(0,0,0,.45)';
+    roundRect(pxx, 82, pw, 15, 7); ctx.fill();
+    ctx.fillStyle = col;
+    roundRect(pxx, 82, pw * clamp(t/14, 0.04, 1), 15, 7); ctx.fill();
+    ctx.fillStyle = '#06120d';
+    ctx.font = 'bold 9px system-ui,sans-serif';
+    ctx.fillText(name, pxx + 6, 90);
+    pxx += pw + 6;
+  }
+  ctx.restore();
+}
+
+// the sun sliding down a track. runs red and shakes when the day is nearly out.
+function drawSunClock(){
+  const bw = 250, bh = 11, bx = W/2 - bw/2, by = 60;
+  const frac = clamp(sun / SUN_CAP, 0, 1);
+  const low = sun <= 10, crit = sun <= 5;
+  ctx.save();
+  if (crit) ctx.translate(rand(-1.2,1.2), rand(-1.2,1.2));
+
+  // the track: dusk on the left, noon on the right
+  const tg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+  tg.addColorStop(0, 'rgba(40,28,66,.85)'); tg.addColorStop(1, 'rgba(10,26,20,.85)');
+  ctx.fillStyle = tg;
+  roundRect(bx, by, bw, bh, bh/2); ctx.fill();
+
+  // daylight remaining
+  const g = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+  if (low){ g.addColorStop(0, '#ff5c5c'); g.addColorStop(1, '#ff9f43'); }
+  else { g.addColorStop(0, '#ff9f43'); g.addColorStop(0.5, '#ffe97a'); g.addColorStop(1, '#fff6c4'); }
+  ctx.fillStyle = g;
+  if (low || sunGain > 0.05){
+    ctx.shadowColor = low ? '#ff5c5c' : '#ffe97a';
+    ctx.shadowBlur = 10 + (low ? Math.sin(time*14)*5 : sunGain*14);
+  }
+  roundRect(bx, by, Math.max(bh, bw*frac), bh, bh/2); ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // the sun itself, riding the end of the bar
+  const sx = bx + Math.max(bh/2, bw*frac) - 1;
+  ctx.fillStyle = low ? '#ffd1a0' : '#fffbe6';
+  ctx.beginPath(); ctx.arc(sx, by + bh/2, bh*0.62 + sunGain*2.5, 0, TAU); ctx.fill();
+
+  // where the last gain topped it up
+  if (sunGain > 0.05){
+    ctx.globalAlpha = Math.min(0.55, sunGain*0.45);
+    ctx.fillStyle = '#ffffff';
+    roundRect(bx, by, Math.max(bh, bw*frac), bh, bh/2); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = low ? '#ff8f8f' : 'rgba(255,233,122,.9)';
+  ctx.font = 'bold ' + (crit ? 15 : 12) + 'px system-ui,sans-serif';
+  ctx.fillText(sun.toFixed(1) + 's', bx + bw + 9, by + bh/2);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = low ? '#ff8f8f' : 'rgba(190,220,205,.55)';
+  ctx.font = 'bold 9px system-ui,sans-serif';
+  ctx.fillText(crit ? 'SUN IS GOING' : 'SUN', bx - 9, by + bh/2);
+  ctx.restore();
+}
+
+// one badge, earned or not
+function drawBadge(x, y, B, got, r){
+  ctx.save();
+  ctx.translate(x, y);
+  if (got){
+    ctx.shadowColor = 'rgba(255,233,122,.8)'; ctx.shadowBlur = 12;
+    const g = ctx.createLinearGradient(0, -r, 0, r);
+    g.addColorStop(0, '#ffe97a'); g.addColorStop(1, '#e0a21c');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(0, 0, r - 3, 0, TAU); ctx.stroke();
+    ctx.fillStyle = '#4a3208';
+  } else {
+    ctx.fillStyle = 'rgba(255,255,255,.05)';
+    ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(190,220,205,.3)'; ctx.lineWidth = 1.2;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(190,220,205,.35)';
+  }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = 'bold ' + Math.round(r*1.15) + 'px system-ui,sans-serif';
+  ctx.fillText(B.glyph, 0, 1);
+  ctx.restore();
+}
+// the between-blocks dispatch: one fact, pulled at random from 600
+function drawFactCard(){
+  if (!fact) return;
+  const font = '16px system-ui,sans-serif';
+  const lines = wrapText(fact.t, 600, font);
+  const y0 = H/2 + 86, h = 70 + lines.length*24;
+  ctx.save();
+  ctx.globalAlpha = clamp(stateT*2.2, 0, 1);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(4,16,12,.82)';
+  roundRect(W/2 - 340, y0, 680, h, 16); ctx.fill();
+  ctx.strokeStyle = fact.sea ? 'rgba(95,216,255,.6)' : 'rgba(126,231,135,.6)';
+  ctx.lineWidth = 2;
+  roundRect(W/2 - 340, y0, 680, h, 16); ctx.stroke();
+
+  ctx.fillStyle = fact.sea ? '#5fd8ff' : '#7ee787';
+  ctx.font = 'bold 12px system-ui,sans-serif';
+  ctx.fillText(fact.sea ? '~ ~ ~   MARINE BIOLOGY   ~ ~ ~' : '· · ·   LIZARD FACT   · · ·', W/2, y0 + 24);
+
+  ctx.fillStyle = '#e8f6ee';
+  ctx.font = font;
+  lines.forEach((L, i) => ctx.fillText(L, W/2, y0 + 52 + i*24));
+
+  if (stateT > 1.2){
+    ctx.fillStyle = 'rgba(160,196,178,' + (0.4 + Math.sin(time*4)*0.25) + ')';
+    ctx.font = '11px system-ui,sans-serif';
+    ctx.fillText('CLICK / SPACE to move on', W/2, y0 + h - 14);
+  }
+  ctx.restore();
+}
+// the little fanfare when a new one drops
+function drawBadgePop(){
+  if (!badgePop) return;
+  const k = clamp(badgePop.life / 2.6, 0, 1);
+  const pop = 1 + Math.max(0, (badgePop.life - 2.35)) * 4;
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, k*2.2);
+  ctx.translate(W/2, 196);
+  ctx.scale(pop, pop);
+  ctx.fillStyle = 'rgba(6,18,13,.85)';
+  roundRect(-168, -34, 336, 68, 14); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,233,122,.7)'; ctx.lineWidth = 2;
+  roundRect(-168, -34, 336, 68, 14); ctx.stroke();
+  drawBadge(-128, 0, badgePop.b, true, 21);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffe97a';
+  ctx.font = 'bold 11px system-ui,sans-serif';
+  ctx.fillText('BADGE EARNED', -96, -15);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 19px system-ui,sans-serif';
+  ctx.fillText(badgePop.b.name, -96, 4);
+  ctx.fillStyle = 'rgba(200,228,212,.8)';
+  ctx.font = '11px system-ui,sans-serif';
+  ctx.fillText(badgePop.b.tip, -96, 22);
+  ctx.restore();
+}
+
+function centerPanel(lines){
+  ctx.save();
+  ctx.fillStyle = 'rgba(3,12,9,.78)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  let y = H/2 - (lines.length-1) * 26;
+  for (const L of lines){
+    ctx.fillStyle = L.col || '#e8f6ee';
+    ctx.font = L.font || '20px system-ui,sans-serif';
+    ctx.fillText(L.t, W/2, y);
+    y += L.gap || 52;
+  }
+  ctx.restore();
+}
+
+function drawTitle(){
+  ctx.save();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+  drawLizardBall(tBall.x, tBall.y, tBall.r, tBall.rot, tBall.ty, false);
+
+  const bob = Math.sin(time*1.6)*6;
+  ctx.shadowColor = 'rgba(126,231,135,.55)'; ctx.shadowBlur = 26;
+  ctx.fillStyle = '#7ee787';
+  ctx.font = 'bold 74px system-ui,sans-serif';
+  ctx.fillText('LIZARD', W/2, 168 + bob);
+  ctx.fillStyle = '#ffd79a';
+  ctx.fillText('LOUNGERS', W/2, 238 + bob);
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = '#ff9f43';
+  ctx.font = 'bold 26px system-ui,sans-serif';
+  ctx.fillText('· J A I L B R E A K ·', W/2, 288 + bob);
+
+  ctx.fillStyle = 'rgba(214,240,226,.92)';
+  ctx.font = '16px system-ui,sans-serif';
+  ctx.fillText('Bat the curled-up lizard. Smash the glass. Reach the sun.', W/2, 340);
+
+  // the roster: every one of them plays differently
+  ctx.fillStyle = '#ff9f43';
+  ctx.font = 'bold 13px system-ui,sans-serif';
+  ctx.fillText('THE INMATES — each one rolls differently', W/2, 378);
+  const n = LIZARD_TYPES.length, spanW = 780, step = spanW / n;
+  for (let i = 0; i < n; i++){
+    const ty = LIZARD_TYPES[i];
+    const bx = W/2 - spanW/2 + step*i + step/2;
+    const by = 418 + Math.sin(time*2.4 + i)*5;
+    drawCurled(bx, by, 15, ty, Math.sin(time + i)*0.4, false);
+    ctx.fillStyle = ty.fem ? 'rgba(255,180,214,.95)' : 'rgba(200,228,212,.9)';
+    ctx.font = 'bold 8px system-ui,sans-serif';
+    ctx.fillText(ty.name, bx, by + 28);
+    ctx.fillStyle = ty.glow;
+    ctx.font = 'bold 9.5px system-ui,sans-serif';
+    ctx.fillText(ty.trait, bx, by + 42);
+  }
+
+  // the hook
+  ctx.fillStyle = '#ffe97a';
+  ctx.font = 'bold 16px system-ui,sans-serif';
+  ctx.fillText('Chain 5 blocks for x2 · 10 for x4 · 35 for x128', W/2, 474);
+
+  ctx.fillStyle = '#ffd1a0';
+  ctx.font = 'bold 14px system-ui,sans-serif';
+  ctx.fillText('THE SUN IS A CLOCK — it runs down, and every point you score winds it back up.', W/2, 496);
+  ctx.fillStyle = '#5fd8ff';
+  ctx.font = '13px system-ui,sans-serif';
+  ctx.fillText('Flooded blocks, drifting coral, snorkellers to high-five, seven guard snakes on patrol.', W/2, 515);
+  ctx.fillStyle = '#e7d2a2';
+  ctx.fillText('Every falling crate looks the same. Two in twelve are rotten. Catch it and find out.', W/2, 533);
+
+  const pulse = 0.6 + Math.sin(time*4)*0.4;
+  ctx.fillStyle = 'rgba(126,231,135,' + pulse + ')';
+  ctx.font = 'bold 22px system-ui,sans-serif';
+  ctx.fillText('Click or press Space to break out', W/2, 558);
+
+  // the badge case
+  ctx.fillStyle = '#ffd79a';
+  ctx.font = 'bold 11px system-ui,sans-serif';
+  ctx.fillText('BADGES  ' + badgeCount() + ' / ' + BADGES.length, W/2, 576);
+  const bn = BADGES.length, bstep = 60;
+  for (let i = 0; i < bn; i++){
+    const bx = W/2 - (bn-1)*bstep/2 + i*bstep;
+    const got = !!badges[BADGES[i].id];
+    drawBadge(bx, 600, BADGES[i], got, 13.5);
+    ctx.fillStyle = got ? 'rgba(255,233,122,.9)' : 'rgba(160,196,178,.4)';
+    ctx.font = 'bold 7px system-ui,sans-serif';
+    ctx.fillText(BADGES[i].name, bx, 621);
+  }
+
+  ctx.fillStyle = 'rgba(160,196,178,.85)';
+  ctx.font = '12.5px system-ui,sans-serif';
+  ctx.fillText('MOUSE / ARROWS  move     SPACE  launch     P  pause     M  mute     R  restart', W/2, 648);
+  ctx.fillStyle = swim ? 'rgba(95,216,255,.95)' : 'rgba(160,196,178,.6)';
+  ctx.font = 'bold 12.5px system-ui,sans-serif';
+  ctx.fillText('W  swimming: ' + (swim ? 'ON' : 'OFF · flooded blocks drained') + '          BEST  ' + high, W/2, 672);
+  ctx.restore();
+}
+
+function draw(){
+  ctx.save();
+  const sh = shake;
+  if (sh > 0.2) ctx.translate(rand(-sh, sh), rand(-sh, sh));
+
+  drawBackground();
+
+  if (state === 'title'){
+    drawParts();
+    drawTitle();
+    ctx.restore();
+    drawFlash();
+    return;
+  }
+
+  drawBricks();
+  drawDrops();
+  drawWater();
+  drawDivers();
+  drawSnakes();
+  drawBubbles();
+
+  // lasers
+  for (const L of lasers){
+    ctx.save();
+    ctx.shadowColor = '#ff9f43'; ctx.shadowBlur = 10;
+    ctx.fillStyle = '#ffd79a';
+    ctx.fillRect(L.x - 1.6, L.y, 3.2, 14);
+    ctx.restore();
+  }
+
+  // ball trails
+  for (const b of balls){
+    ctx.save();
+    ctx.fillStyle = b.ghost ? '#b06cff' : b.spicy ? '#ff9f43' : b.ty.glow;
+    for (let i = 0; i < b.trail.length; i++){
+      const t = b.trail[i];
+      ctx.globalAlpha = (i / b.trail.length) * 0.4;
+      ctx.beginPath(); ctx.arc(t.x, t.y, b.r * (0.35 + i/b.trail.length*0.6), 0, TAU); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  drawPaddle();
+  drawVenom();
+  for (const b of balls){
+    drawLizardBall(b.x, b.y, b.r, b.rot, b.ty, b.blink > 0);
+    if (b.ghost) drawGhost(b);
+    else if (b.spicy) drawSpicy(b);
+    if (snorkelT > 0 || submerged(b.y)) drawBallGear(b);
+  }
+  drawParts();
+
+  // score pops
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const q of pops){
+    ctx.save();
+    ctx.globalAlpha = clamp(q.life / 0.85, 0, 1);
+    ctx.fillStyle = q.col;
+    ctx.font = 'bold 15px system-ui,sans-serif';
+    ctx.fillText(q.txt, q.x, q.y);
+    ctx.restore();
+  }
+
+  drawHUD();
+
+  if (banner){
+    ctx.save();
+    ctx.globalAlpha = clamp(banner.life / 1.1, 0, 1);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffe97a';
+    ctx.font = 'bold 30px system-ui,sans-serif';
+    ctx.fillText(banner.txt, W/2, 108);
+    ctx.restore();
+  }
+
+  if (state === 'serve'){
+    const pulse = 0.55 + Math.sin(time*5)*0.45;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,233,122,' + pulse + ')';
+    ctx.font = 'bold 19px system-ui,sans-serif';
+    ctx.fillText('CLICK / SPACE to launch', W/2, paddle.y - 60);
+    ctx.restore();
+  }
+
+  if (state === 'levelclear'){
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#7ee787';
+    ctx.font = 'bold 52px system-ui,sans-serif';
+    ctx.fillText('CELL BLOCK ' + level + ' CLEARED', W/2, H/2 - 20);
+    const nxt = LEVELS[level % LEVELS.length];
+    ctx.fillStyle = '#ffd79a';
+    ctx.font = 'bold 22px system-ui,sans-serif';
+    ctx.fillText('NEXT · ' + nxt.name + (nxt.water != null && swim ? '  (bring the snorkel)' : ''), W/2, H/2 + 24);
+    ctx.restore();
+    drawFactCard();
+  }
+
+  ctx.restore();
+
+  if (state === 'paused'){
+    centerPanel([
+      { t:'PAUSED', font:'bold 56px system-ui,sans-serif', col:'#7ee787' },
+      { t:'Click or P to resume    ·    R to restart', font:'17px system-ui,sans-serif', col:'#bcd8c9' }
+    ]);
+  }
+  if (state === 'gameover'){
+    const next = BADGES.filter(B => !badges[B.id]);
+    const sunLoss = overReason === 'sun';
+    centerPanel([
+      { t: sunLoss ? 'THE SUN WENT DOWN' : 'BACK IN THE TANK',
+        font:'bold ' + (sunLoss ? 48 : 54) + 'px system-ui,sans-serif', col: sunLoss ? '#b06cff' : '#ff7a7a' },
+      { t: sunLoss ? 'too cold to move. the guards carried them back.' : 'out of lizards.',
+        font:'13px system-ui,sans-serif', col:'rgba(188,216,201,.8)', gap:34 },
+      { t:'Score  ' + score, font:'bold 30px system-ui,sans-serif', col:'#ffd79a', gap:44 },
+      { t:'Best  ' + high + '     Longest combo  ' + comboBest, font:'16px system-ui,sans-serif', col:'#bcd8c9', gap:40 },
+      { t: freshBadges.length ? 'NEW BADGES  ' + freshBadges.map(b => b.name).join(' · ')
+                              : 'BADGES  ' + badgeCount() + ' / ' + BADGES.length,
+        font:'bold 14px system-ui,sans-serif', col:'#ffe97a', gap:30 },
+      { t: next.length ? 'NEXT UP · ' + next[0].name + ' — ' + next[0].tip : 'EVERY BADGE COLLECTED. the sun is yours.',
+        font:'12px system-ui,sans-serif', col:'rgba(188,216,201,.85)', gap:52 },
+      { t:'CLICK / SPACE / R  to bust out again', font:'bold 20px system-ui,sans-serif', col:'#7ee787' }
+    ]);
+  }
+  drawBadgePop();
+  drawFlash();
+}
+function drawFlash(){
+  // dusk creeping in from the edges as the clock runs out
+  if ((state === 'play' || state === 'serve') && sun <= 12){
+    const k = (1 - sun/12) * 0.55 + sunFlash*0.12;
+    const d = ctx.createRadialGradient(W/2, H/2, H*0.2, W/2, H/2, H*0.78);
+    d.addColorStop(0, 'rgba(40,20,70,0)');
+    d.addColorStop(1, 'rgba(46,18,74,' + Math.min(0.72, k) + ')');
+    ctx.fillStyle = d; ctx.fillRect(0, 0, W, H);
+  }
+  if (flash > 0.01){
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,' + Math.min(0.6, flash*0.55) + ')';
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+  // soft vignette
+  const v = ctx.createRadialGradient(W/2, H/2, H*0.35, W/2, H/2, H*0.86);
+  v.addColorStop(0, 'rgba(0,0,0,0)');
+  v.addColorStop(1, 'rgba(0,0,0,.5)');
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+}
+
+//=============================== loop ======================================
+paddle = makePaddle();
+buildLevel();
+let last = performance.now();
+function frame(now){
+  let dt = (now - last) / 1000;
+  last = now;
+  if (dt > 0.033) dt = 0.033;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
