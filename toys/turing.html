@@ -1,0 +1,869 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Turing Machine</title>
+<style>
+  :root {
+    --bg: #0f1218; --panel: #171b23; --panel2: #1f2430; --border: #2b3240;
+    --text: #e3e7ee; --muted: #8a93a3; --accent: #4fc3f7; --halt: #ef5350;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 14px 20px; border-bottom: 1px solid var(--border);
+           display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header p { margin: 0; color: var(--muted); font-size: 13px; }
+  kbd { background: var(--panel2); border: 1px solid var(--border); border-radius: 3px;
+        padding: 0 4px; font-size: 12px; font-family: inherit; }
+  main { display: grid; grid-template-columns: minmax(360px, 460px) 1fr; gap: 16px; padding: 16px 20px; }
+  .wide { grid-column: 1 / -1; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+           padding: 12px 14px; min-width: 0; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted);
+       margin: 0 0 10px; font-weight: 600; }
+  h2.sub { margin-top: 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 8px; }
+  label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+  label.grow { flex: 1; }
+  label.grow > input, label.grow > select { flex: 1; min-width: 0; }
+  select, input, button { font: inherit; color: var(--text); background: var(--panel2);
+           border: 1px solid var(--border); border-radius: 5px; padding: 4px 6px; }
+  input[type=number] { width: 70px; }
+  input[type=range] { padding: 0; accent-color: var(--accent); }
+  #code, #tapeInput { font-family: ui-monospace, Menlo, Consolas, monospace; }
+  input.invalid { border-color: var(--halt); }
+  .btn { cursor: pointer; padding: 6px 12px; }
+  .btn:hover:not(:disabled) { border-color: var(--accent); }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .btn.primary { background: #1d4a5e; border-color: #2f7896; min-width: 80px; }
+  .error { color: var(--halt); font-size: 12px; min-height: 0; margin: -4px 0 8px; }
+  .error:empty { display: none; }
+
+  .tableWrap { max-height: 420px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: 3px 8px; text-align: center; border-bottom: 1px solid var(--border); }
+  th { position: sticky; top: 0; background: var(--panel2); color: var(--muted);
+       font-weight: 500; font-size: 12px; z-index: 1; }
+  td select { padding: 2px 4px; }
+  td.stateCell { font-weight: 700; font-size: 15px; border-right: 1px solid var(--border); }
+  tr.first td { border-top: 1px solid #3a4252; }
+  tr.next td:not(.stateCell) { background: rgba(79, 195, 247, .16); }
+  .sym { display: inline-block; min-width: 22px; padding: 1px 5px; border-radius: 4px;
+         font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 700; }
+
+  #diagramPanel { display: flex; flex-direction: column; }
+  #diagram { width: 100%; flex: 1; min-height: 252px; max-height: 434px; overflow: visible; }
+  #diagram text { font-family: ui-monospace, Menlo, Consolas, monospace; user-select: none; }
+  #diagram .edge { fill: none; stroke-width: 2; opacity: .45; transition: opacity .15s; }
+  #diagram .edge.hi { opacity: 1; stroke-width: 3.5; }
+  #diagram .lbl { font-size: 14.4px; paint-order: stroke; stroke: #171b23; stroke-width: 4px;
+                  stroke-linejoin: round; opacity: .8; }
+  #diagram .lbl tspan.hi { fill: #fff; font-weight: 700; }
+  #diagram .node circle { fill: #1f2430; stroke: currentColor; stroke-width: 2.5; }
+  #diagram .node text { fill: currentColor; font-size: 19px; font-weight: 700; }
+  #diagram .node .haltText { font-size: 10px; }
+  #diagram .node.halt circle { stroke-dasharray: 4 3; }
+  #diagram .node.halt.unused { opacity: .35; }
+  #diagram .node.cur circle { fill: currentColor; filter: drop-shadow(0 0 8px currentColor); }
+  #diagram .node.cur text { fill: #111; }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .controls .speed { margin-left: 8px; }
+  #speed { width: 200px; }
+  #speedLabel { min-width: 110px; color: var(--text); font-variant-numeric: tabular-nums; }
+  .stats { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-bottom: 10px; }
+  .stats div { display: flex; flex-direction: column; }
+  .stats span { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .stats b { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #statStatus.halted { color: var(--halt); }
+  #statStatus.running { color: var(--accent); }
+  canvas { display: block; width: 100%; }
+  #tapeCanvas { height: 92px; }
+  #historyCanvas { height: 420px; background: #12151c; border-radius: 6px; }
+  .histHeader { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-bottom: 8px; }
+  .histHeader h2 { margin: 0; }
+  .muted { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Turing Machine</h1>
+  <p>Edit the transition table (or pick a preset), then step or play.
+     Keys: <kbd>Space</kbd> play/pause &middot; <kbd>&rarr;</kbd> step &middot; <kbd>&larr;</kbd> back &middot; <kbd>R</kbd> reset</p>
+</header>
+<main>
+  <section class="panel" id="machinePanel">
+    <h2>Machine</h2>
+    <div class="row">
+      <label>States <select id="numStates"></select></label>
+      <label>Symbols <select id="numSymbols"></select></label>
+      <button id="randomBtn" class="btn" title="Random transition table">Random</button>
+    </div>
+    <div class="row">
+      <label class="grow">Preset <select id="preset"></select></label>
+    </div>
+    <div class="row">
+      <label class="grow" title="Compact notation: one group per state, one write/move/next triple per symbol read. Z = halt.">Code <input id="code" spellcheck="false" autocomplete="off"></label>
+    </div>
+    <div id="codeError" class="error"></div>
+    <div class="tableWrap">
+      <table>
+        <thead><tr><th>State</th><th>Read</th><th>Write</th><th>Move</th><th>Next</th></tr></thead>
+        <tbody id="tableBody"></tbody>
+      </table>
+    </div>
+    <h2 class="sub">Input</h2>
+    <div class="row">
+      <label class="grow" title="Digits written to the tape starting at position 0; everything else is blank (0)">Initial tape <input id="tapeInput" placeholder="all blank" spellcheck="false" autocomplete="off"></label>
+      <label title="Starting head position">Head at <input id="headInput" type="number" value="0"></label>
+    </div>
+  </section>
+
+  <section class="panel" id="diagramPanel">
+    <h2>State diagram</h2>
+    <svg id="diagram" viewBox="-10 -10 580 580"></svg>
+  </section>
+
+  <section class="panel wide" id="runPanel">
+    <div class="controls">
+      <button id="resetBtn" class="btn">Reset</button>
+      <button id="backBtn" class="btn">&#9664; Back</button>
+      <button id="stepBtn" class="btn">Step &#9654;</button>
+      <button id="playBtn" class="btn primary">Play</button>
+      <label class="speed">Speed <input id="speed" type="range" min="0" max="100" value="14"></label>
+      <span id="speedLabel"></span>
+    </div>
+    <div class="stats">
+      <div><span>Steps</span><b id="statSteps">0</b></div>
+      <div><span>State</span><b id="statState">A</b></div>
+      <div><span>Head</span><b id="statHead">0</b></div>
+      <div><span>Non-blank</span><b id="statOnes">0</b></div>
+      <div><span>Status</span><b id="statStatus">Ready</b></div>
+    </div>
+    <canvas id="tapeCanvas"></canvas>
+  </section>
+
+  <section class="panel wide" id="historyPanel">
+    <div class="histHeader">
+      <h2>Tape history</h2>
+      <label>Zoom <input id="zoom" type="range" min="2" max="32" value="16"></label>
+      <span class="muted" id="histInfo"></span>
+    </div>
+    <canvas id="historyCanvas"></canvas>
+  </section>
+</main>
+<script>
+"use strict";
+// ---------- Constants ----------
+const MAX_STATES = 8, MAX_SYMBOLS = 4, HALT = -1;
+const STATE_NAMES = "ABCDEFGH";
+const STATE_COLORS = ["#4fc3f7", "#ffb74d", "#81c784", "#f06292", "#ba68c8", "#fff176", "#4db6ac", "#ff8a65"];
+const HALT_COLOR = "#ef5350";
+const SYM_COLORS = ["#232936", "#dfe5ee", "#5c8dff", "#e0a040"];
+const SYM_TEXT = ["#6b7486", "#111", "#fff", "#111"];
+const LOG_BITS = 16, LOG_SIZE = 1 << LOG_BITS, LOG_MASK = LOG_SIZE - 1;
+
+const PRESETS = [
+  { name: "2-state busy beaver (6 steps)", code: "1RB1LB_1LA1RZ" },
+  { name: "3-state busy beaver (21 steps)", code: "1RB1RZ_1LB0RC_1LC1LA" },
+  { name: "4-state busy beaver (107 steps)", code: "1RB1LB_1LA0LC_1RZ1LD_1RD0RA" },
+  { name: "5-state busy beaver (47,176,870 steps)", code: "1RB1LC_1RC1RB_1RD0LE_1LA1LD_1RZ0LA" },
+  { name: "2-state 3-symbol busy beaver (38 steps)", code: "1RB2LB1RZ_2LA2RB1LB" },
+  { name: "Binary counter (runs forever)", code: "1LB0RA_0LB1RA", tape: "1", head: 1 },
+  { name: "Unary addition 3 + 2", code: "1RB1RA_0LC1RB_0LZ0LZ", tape: "111011", head: 0 },
+  // Tape: 2 [0 a3 a2 a1 a0] 2 [b3 b2 b1 b0] 2, where 2 marks field boundaries. Repeatedly
+  // decrements b and increments the 5-bit field holding a, leaving a + b there.
+  { name: "Binary addition 5 + 6 (4-bit)", code: "1LA0LB2RF_0LB1LB2LC_1RD0LC2RZ_0RD1RD2RE_0RE1RE2LA_0RF0RF2LZ",
+    tape: "200101201102", head: 10 },
+];
+
+// ---------- Machine definition ----------
+// T[state][symbol] = { w: symbol to write, m: -1 (L) | +1 (R), n: next state or HALT }
+let numStates = 2, numSymbols = 2;
+let T = [];
+// Compiled flat arrays for the hot loop, indexed by state * numSymbols + symbol.
+let W, D, N;
+
+function defaultTransition() { return { w: 1, m: 1, n: HALT }; }
+
+function resizeMachine(ns, nk) {
+  const old = T;
+  T = [];
+  for (let s = 0; s < ns; s++) {
+    T.push([]);
+    for (let k = 0; k < nk; k++) {
+      const t = old[s] && old[s][k] ? { ...old[s][k] } : defaultTransition();
+      if (t.n >= ns) t.n = HALT;
+      if (t.w >= nk) t.w = nk - 1;
+      T[s].push(t);
+    }
+  }
+  numStates = ns; numSymbols = nk;
+}
+
+function compile() {
+  const size = numStates * numSymbols;
+  W = new Uint8Array(size); D = new Int8Array(size); N = new Int8Array(size);
+  for (let s = 0; s < numStates; s++)
+    for (let k = 0; k < numSymbols; k++) {
+      const i = s * numSymbols + k, t = T[s][k];
+      W[i] = t.w; D[i] = t.m; N[i] = t.n;
+    }
+}
+
+function stateName(s) { return s === HALT ? "Z" : STATE_NAMES[s]; }
+
+// Compact notation, e.g. "1RB1LB_1LA1RZ": one group per state; per symbol read,
+// a triple of (write digit, L/R, next state letter or Z for halt). "---" means halt.
+function formatCode() {
+  return T.map(row => row.map(t => `${t.w}${t.m < 0 ? "L" : "R"}${stateName(t.n)}`).join("")).join("_");
+}
+
+function parseCode(str) {
+  const groups = str.trim().toUpperCase().split(/[_\s,;]+/).filter(Boolean);
+  if (groups.length < 1 || groups.length > MAX_STATES)
+    throw new Error(`Need between 1 and ${MAX_STATES} states`);
+  const len = groups[0].length;
+  if (len % 3 !== 0 || len === 0) throw new Error("Each state needs one 3-character triple per symbol");
+  const nk = len / 3;
+  if (nk < 2 || nk > MAX_SYMBOLS) throw new Error(`Need between 2 and ${MAX_SYMBOLS} symbols`);
+  const ns = groups.length;
+  const table = groups.map((g, s) => {
+    if (g.length !== len) throw new Error(`State ${STATE_NAMES[s]} has a different number of symbols`);
+    const row = [];
+    for (let k = 0; k < nk; k++) {
+      const tri = g.substr(k * 3, 3);
+      if (tri === "---") { row.push(defaultTransition()); continue; }
+      const w = +tri[0], m = tri[1], n = tri[2];
+      if (!(w >= 0 && w < nk) || isNaN(w)) throw new Error(`Bad write symbol in "${tri}"`);
+      if (m !== "L" && m !== "R") throw new Error(`Bad move in "${tri}" (use L or R)`);
+      let ni;
+      if (n === "Z") ni = HALT;
+      else {
+        ni = STATE_NAMES.indexOf(n);
+        if (ni < 0 || ni >= ns) throw new Error(`Bad next state in "${tri}"`);
+      }
+      row.push({ w, m: m === "L" ? -1 : 1, n: ni });
+    }
+    return row;
+  });
+  return { ns, nk, table };
+}
+
+function loadCode(str) {
+  const { ns, nk, table } = parseCode(str);
+  numStates = ns; numSymbols = nk; T = table;
+}
+
+function randomMachine() {
+  for (let s = 0; s < numStates; s++)
+    for (let k = 0; k < numSymbols; k++)
+      T[s][k] = {
+        w: Math.floor(Math.random() * numSymbols),
+        m: Math.random() < 0.5 ? -1 : 1,
+        // Mostly transitions between states, with an occasional halt.
+        n: Math.random() < 1 / (numStates * numSymbols + 1) ? HALT : Math.floor(Math.random() * numStates),
+      };
+}
+
+// ---------- Simulation state ----------
+// The tape is a growable byte array; absolute position p lives at index p + origin.
+let tape, origin;
+let state = 0, head = 0, steps = 0, nonblank = 0;
+let minPos = 0, maxPos = 0;           // range of positions ever visited or written
+// Ring buffer undo log: for each step, the state, head and symbol *before* the step.
+// Used both for stepping back and for reconstructing the tape history.
+const logState = new Int8Array(LOG_SIZE);
+const logHead = new Int32Array(LOG_SIZE);
+const logSym = new Uint8Array(LOG_SIZE);
+let logEnd = 0, logLen = 0;
+
+let initialTape = "", initialHead = 0;
+
+function growTape(pos) {
+  const i = pos + origin;
+  const need = i < 0 ? -i : i - tape.length + 1;   // cells missing on one side
+  let size = tape.length * 2;
+  while (size < tape.length + 2 * need) size *= 2;
+  const next = new Uint8Array(size);
+  const shift = (size - tape.length) >> 1;
+  next.set(tape, shift);
+  tape = next; origin += shift;
+}
+
+function readCell(pos) {
+  const i = pos + origin;
+  return i >= 0 && i < tape.length ? tape[i] : 0;
+}
+
+function resetSim() {
+  tape = new Uint8Array(1024); origin = 512;
+  nonblank = 0;
+  for (let i = 0; i < initialTape.length; i++) {
+    const v = Math.min(+initialTape[i] || 0, numSymbols - 1);
+    if (i + origin >= tape.length) growTape(i);
+    tape[i + origin] = v;
+    if (v) nonblank++;
+  }
+  state = 0; head = initialHead; steps = 0;
+  if (head + origin < 0 || head + origin >= tape.length) growTape(head);
+  minPos = Math.min(0, head); maxPos = Math.max(initialTape.length - 1, head);
+  logEnd = 0; logLen = 0;
+}
+
+// Runs up to k steps; returns the number of steps actually taken.
+function run(k) {
+  let s = state, h = head, t = tape, o = origin, nb = nonblank, le = logEnd;
+  let lo = minPos, hi = maxPos;
+  const K = numSymbols;
+  let n = 0;
+  for (; n < k && s !== HALT; n++) {
+    let i = h + o;
+    if (i < 0 || i >= t.length) {
+      origin = o; growTape(h); t = tape; o = origin; i = h + o;
+    }
+    const sym = t[i], idx = s * K + sym, w = W[idx];
+    logState[le] = s; logHead[le] = h; logSym[le] = sym;
+    le = (le + 1) & LOG_MASK;
+    t[i] = w;
+    nb += (w !== 0) - (sym !== 0);
+    h += D[idx];
+    s = N[idx];
+    if (h < lo) lo = h; else if (h > hi) hi = h;
+  }
+  state = s; head = h; nonblank = nb; logEnd = le;
+  minPos = lo; maxPos = hi;
+  steps += n;
+  logLen = Math.min(LOG_SIZE, logLen + n);
+  return n;
+}
+
+function stepBack() {
+  if (logLen === 0) return false;
+  logEnd = (logEnd - 1) & LOG_MASK; logLen--;
+  const h = logHead[logEnd], y = logSym[logEnd], i = h + origin;
+  nonblank += (y !== 0) - (tape[i] !== 0);
+  tape[i] = y;
+  state = logState[logEnd]; head = h; steps--;
+  return true;
+}
+
+// ---------- State diagram ----------
+const SVGNS = "http://www.w3.org/2000/svg";
+const svg = document.getElementById("diagram");
+let nodeEls = [], haltNodeEl = null, edgeEls = {}, labelEls = {};
+let hiNode = null, hiEdge = null, hiLabel = null, hiRow = null;
+
+function svgEl(tag, attrs, parent) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+// Approximate size of an edge label line ("0→1R") at the .lbl font size.
+const LABEL_LINE_HEIGHT = 17, LABEL_WIDTH = 41;
+
+// Distance from the centre of a w x h box to its edge in direction (nx, ny).
+function boxExtent(nx, ny, w, h) { return Math.abs(nx) * w / 2 + Math.abs(ny) * h / 2; }
+
+function addLabel(parent, x, y, lines, color) {
+  const lh = LABEL_LINE_HEIGHT;
+  const text = svgEl("text", { class: "lbl", "text-anchor": "middle", fill: color }, parent);
+  lines.forEach((ln, j) => {
+    const ts = svgEl("tspan", { x, y: y - (lines.length - 1) * lh / 2 + j * lh + 5 }, text);
+    ts.textContent = ln.text;
+    labelEls[ln.key] = ts;
+  });
+}
+
+function buildDiagram() {
+  svg.textContent = "";
+  nodeEls = []; edgeEls = {}; labelEls = {};
+  hiNode = hiEdge = hiLabel = null;
+  const C = 280, R = numStates === 1 ? 120 : 165, r = 26, haltR = 24;
+  const defs = svgEl("defs", {}, svg);
+  STATE_COLORS.forEach((c, i) => {
+    const m = svgEl("marker", { id: `arrow${i}`, viewBox: "0 0 10 10", refX: 9, refY: 5,
+      markerWidth: 10, markerHeight: 10, markerUnits: "userSpaceOnUse", orient: "auto" }, defs);
+    svgEl("path", { d: "M0,0 L10,5 L0,10 z", fill: c }, m);
+  });
+  const gEdges = svgEl("g", {}, svg), gNodes = svgEl("g", {}, svg), gLabels = svgEl("g", {}, svg);
+
+  const pos = [];
+  for (let s = 0; s < numStates; s++) {
+    const a = -Math.PI / 2 + 2 * Math.PI * s / numStates;
+    pos.push({ x: C + R * Math.cos(a), y: C + R * Math.sin(a), a });
+  }
+
+  // Group transitions sharing the same (from, to) pair into one arrow.
+  const groups = new Map();
+  for (let s = 0; s < numStates; s++)
+    for (let k = 0; k < numSymbols; k++) {
+      const t = T[s][k], key = `${s}>${t.n}`;
+      if (!groups.has(key)) groups.set(key, { from: s, to: t.n, lines: [] });
+      groups.get(key).lines.push({ key: `${s},${k}`, text: `${k}→${t.w}${t.m < 0 ? "L" : "R"}` });
+    }
+
+  let anyHalt = false;
+  for (const [key, g] of groups) {
+    const p1 = pos[g.from], color = STATE_COLORS[g.from];
+    const bw = LABEL_WIDTH, bh = g.lines.length * LABEL_LINE_HEIGHT;
+    let d, lx, ly;
+    if (g.to === g.from) {
+      const th = p1.a, sp = 0.42, cs = 0.75, ext = r + 58;
+      const ax = p1.x + r * Math.cos(th - sp), ay = p1.y + r * Math.sin(th - sp);
+      const bx = p1.x + r * Math.cos(th + sp), by = p1.y + r * Math.sin(th + sp);
+      const c1x = p1.x + ext * Math.cos(th - cs), c1y = p1.y + ext * Math.sin(th - cs);
+      const c2x = p1.x + ext * Math.cos(th + cs), c2y = p1.y + ext * Math.sin(th + cs);
+      d = `M${ax},${ay} C${c1x},${c1y} ${c2x},${c2y} ${bx},${by}`;
+      // The loop's apex sits about r + 26 from the node centre; leave a small gap beyond it.
+      const ux = Math.cos(th), uy = Math.sin(th), dist = r + 34 + boxExtent(ux, uy, bw, bh);
+      lx = p1.x + ux * dist; ly = p1.y + uy * dist;
+    } else {
+      const halt = g.to === HALT;
+      anyHalt ||= halt;
+      const p2 = halt ? { x: C, y: C } : pos[g.to], r2 = halt ? haltR : r;
+      const dx = p2.x - p1.x, dy = p2.y - p1.y, len = Math.hypot(dx, dy);
+      const nx = dy / len, ny = -dx / len;            // left of the direction of travel
+      const bend = halt ? 0 : Math.min(60, 0.28 * len);
+      const cx = (p1.x + p2.x) / 2 + nx * bend, cy = (p1.y + p2.y) / 2 + ny * bend;
+      const u1 = Math.hypot(cx - p1.x, cy - p1.y), u2 = Math.hypot(cx - p2.x, cy - p2.y);
+      const sx = p1.x + (cx - p1.x) / u1 * r, sy = p1.y + (cy - p1.y) / u1 * r;
+      const ex = p2.x + (cx - p2.x) / u2 * (r2 + 2), ey = p2.y + (cy - p2.y) / u2 * (r2 + 2);
+      d = `M${sx},${sy} Q${cx},${cy} ${ex},${ey}`;
+      const off = 0.5 * bend + boxExtent(nx, ny, bw, bh) + 4;
+      const t0 = halt ? 0.42 : 0.5;                     // keep halt labels off the centre node
+      lx = p1.x + dx * t0 + nx * off; ly = p1.y + dy * t0 + ny * off;
+    }
+    const path = svgEl("path", { d, class: "edge", stroke: color, "marker-end": `url(#arrow${g.from})` }, gEdges);
+    edgeEls[key] = path;
+    addLabel(gLabels, lx, ly, g.lines, color);
+  }
+
+  haltNodeEl = svgEl("g", { class: "node halt" + (anyHalt ? "" : " unused"), style: `color:${HALT_COLOR}` }, gNodes);
+  svgEl("circle", { cx: C, cy: C, r: haltR }, haltNodeEl);
+  svgEl("text", { x: C, y: C + 4, "text-anchor": "middle", class: "haltText" }, haltNodeEl).textContent = "HALT";
+
+  for (let s = 0; s < numStates; s++) {
+    const g = svgEl("g", { class: "node", style: `color:${STATE_COLORS[s]}` }, gNodes);
+    svgEl("circle", { cx: pos[s].x, cy: pos[s].y, r }, g);
+    svgEl("text", { x: pos[s].x, y: pos[s].y + 6.5, "text-anchor": "middle" }, g).textContent = STATE_NAMES[s];
+    nodeEls.push(g);
+  }
+}
+
+function setHi(oldEl, newEl, cls) {
+  if (oldEl === newEl) return newEl;
+  if (oldEl) oldEl.classList.remove(cls);
+  if (newEl) newEl.classList.add(cls);
+  return newEl;
+}
+
+// Highlight the current state and the transition that the next step will take.
+function updateHighlights() {
+  if (state === HALT) {
+    hiNode = setHi(hiNode, haltNodeEl, "cur");
+    hiEdge = setHi(hiEdge, null, "hi");
+    hiLabel = setHi(hiLabel, null, "hi");
+    hiRow = setHi(hiRow, null, "next");
+    return;
+  }
+  const sym = readCell(head), t = T[state][sym];
+  hiNode = setHi(hiNode, nodeEls[state], "cur");
+  hiEdge = setHi(hiEdge, edgeEls[`${state}>${t.n}`], "hi");
+  hiLabel = setHi(hiLabel, labelEls[`${state},${sym}`], "hi");
+  hiRow = setHi(hiRow, rowEls[`${state},${sym}`], "next");
+}
+
+// ---------- Transition table & machine controls ----------
+const $ = id => document.getElementById(id);
+const tableBody = $("tableBody"), numStatesSel = $("numStates"), numSymbolsSel = $("numSymbols");
+const presetSel = $("preset"), codeInput = $("code"), codeError = $("codeError");
+const tapeInput = $("tapeInput"), headInput = $("headInput");
+let rowEls = {};
+
+function symBadge(k) {
+  return `<span class="sym" style="background:${SYM_COLORS[k]};color:${SYM_TEXT[k]}">${k}</span>`;
+}
+
+function makeSelect(options, value, onChange) {
+  const sel = document.createElement("select");
+  for (const [v, label] of options) sel.add(new Option(label, v));
+  sel.value = value;
+  sel.addEventListener("change", () => onChange(+sel.value, sel));
+  return sel;
+}
+
+function colorNextSelect(sel, n) { sel.style.color = n === HALT ? HALT_COLOR : STATE_COLORS[n]; }
+
+function buildTable() {
+  tableBody.textContent = ""; rowEls = {}; hiRow = null;
+  const symOpts = [...Array(numSymbols).keys()].map(k => [k, k]);
+  const moveOpts = [[-1, "L"], [1, "R"]];
+  const nextOpts = [...Array(numStates).keys()].map(s => [s, STATE_NAMES[s]]).concat([[HALT, "HALT"]]);
+  for (let s = 0; s < numStates; s++)
+    for (let k = 0; k < numSymbols; k++) {
+      const tr = document.createElement("tr"), t = T[s][k];
+      if (k === 0) {
+        tr.className = "first";
+        const td = document.createElement("td");
+        td.className = "stateCell"; td.rowSpan = numSymbols;
+        td.textContent = STATE_NAMES[s]; td.style.color = STATE_COLORS[s];
+        tr.appendChild(td);
+      }
+      const read = document.createElement("td");
+      read.innerHTML = symBadge(k);
+      tr.appendChild(read);
+      for (const [opts, field] of [[symOpts, "w"], [moveOpts, "m"], [nextOpts, "n"]]) {
+        const td = document.createElement("td");
+        const sel = makeSelect(opts, t[field], (v, el) => {
+          T[s][k][field] = v;
+          if (field === "n") colorNextSelect(el, v);
+          machineEdited();
+        });
+        if (field === "n") colorNextSelect(sel, t.n);
+        td.appendChild(sel);
+        tr.appendChild(td);
+      }
+      tableBody.appendChild(tr);
+      rowEls[`${s},${k}`] = tr;
+    }
+}
+
+function syncCodeAndPreset() {
+  const code = formatCode();
+  codeInput.value = code;
+  codeInput.classList.remove("invalid"); codeError.textContent = "";
+  const i = PRESETS.findIndex(p => p.code === code);
+  presetSel.value = i < 0 ? "" : i;
+}
+
+// A single transition was edited: keep the run going with the new rules.
+function machineEdited() {
+  compile(); buildDiagram(); syncCodeAndPreset();
+  render();
+}
+
+// The whole machine was replaced or resized: rebuild everything and reset the run.
+function structureChanged() {
+  numStatesSel.value = numStates; numSymbolsSel.value = numSymbols;
+  compile(); buildTable(); buildDiagram(); syncCodeAndPreset();
+  fullReset();
+}
+
+function readInputs() {
+  initialTape = tapeInput.value.replace(/\s/g, "");
+  const bad = /[^0-9]/.test(initialTape) || [...initialTape].some(ch => +ch >= numSymbols);
+  tapeInput.classList.toggle("invalid", bad);
+  tapeInput.title = bad ? `Use digits 0-${numSymbols - 1}` : "";
+  initialHead = Math.trunc(+headInput.value) || 0;
+}
+
+function initMachineControls() {
+  for (let i = 1; i <= MAX_STATES; i++) numStatesSel.add(new Option(i, i));
+  for (let i = 2; i <= MAX_SYMBOLS; i++) numSymbolsSel.add(new Option(i, i));
+  presetSel.add(new Option("Custom", ""));
+  PRESETS.forEach((p, i) => presetSel.add(new Option(p.name, i)));
+
+  numStatesSel.addEventListener("change", () => { resizeMachine(+numStatesSel.value, numSymbols); structureChanged(); });
+  numSymbolsSel.addEventListener("change", () => { resizeMachine(numStates, +numSymbolsSel.value); structureChanged(); });
+  $("randomBtn").addEventListener("click", () => { randomMachine(); structureChanged(); });
+  presetSel.addEventListener("change", () => {
+    if (presetSel.value === "") return;
+    const p = PRESETS[+presetSel.value];
+    loadCode(p.code);
+    tapeInput.value = p.tape || ""; headInput.value = p.head || 0;
+    structureChanged();
+  });
+  codeInput.addEventListener("input", () => { codeInput.classList.remove("invalid"); codeError.textContent = ""; });
+  codeInput.addEventListener("change", () => {
+    try { loadCode(codeInput.value); structureChanged(); }
+    catch (e) { codeInput.classList.add("invalid"); codeError.textContent = e.message; }
+  });
+  tapeInput.addEventListener("input", fullReset);
+  headInput.addEventListener("input", fullReset);
+}
+
+// ---------- Rendering: tape and history ----------
+const tapeCanvas = $("tapeCanvas"), histCanvas = $("historyCanvas"), zoomInput = $("zoom");
+const MONO = "ui-monospace, Menlo, Consolas, monospace";
+const hexToRgb = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16));
+const SYM_RGB = SYM_COLORS.map(hexToRgb), STATE_RGB = STATE_COLORS.map(hexToRgb), HALT_RGB = hexToRgb(HALT_COLOR);
+const HIST_BG = "#12151c";
+
+// Each view scrolls only as far as needed to keep the head away from its edges.
+const tapeView = { left: 0 }, histView = { left: 0 };
+function centerViews() { tapeView.left = histView.left = null; }
+function follow(view, cols) {
+  if (view.left === null) { view.left = head - Math.floor(cols / 2); return; }
+  const margin = Math.min(Math.max(2, Math.floor(cols * 0.15)), Math.floor((cols - 1) / 2));
+  if (head < view.left + margin) view.left = head - margin;
+  else if (head > view.left + cols - 1 - margin) view.left = head - cols + 1 + margin;
+}
+
+function setupCanvas(cv) {
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+  if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  return { ctx, w, h };
+}
+
+const stateColor = s => s === HALT ? HALT_COLOR : STATE_COLORS[s];
+
+function drawTape() {
+  const { ctx, w } = setupCanvas(tapeCanvas);
+  const cell = 36, top = 28, cols = Math.max(1, Math.floor(w / cell));
+  const x0 = Math.floor((w - cols * cell) / 2);
+  follow(tapeView, cols);
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (let c = 0; c < cols; c++) {
+    const p = tapeView.left + c, v = readCell(p), x = x0 + c * cell;
+    ctx.fillStyle = SYM_COLORS[v];
+    ctx.fillRect(x + 1, top, cell - 2, cell);
+    ctx.fillStyle = SYM_TEXT[v];
+    ctx.font = `bold 17px ${MONO}`;
+    ctx.fillText(v, x + cell / 2, top + cell / 2 + 1);
+    if (p % 5 === 0) {
+      ctx.fillStyle = "#6b7486"; ctx.font = `10px ${MONO}`;
+      ctx.fillText(p, x + cell / 2, top + cell + 12);
+    }
+  }
+  const hx = x0 + (head - tapeView.left) * cell, color = stateColor(state);
+  ctx.strokeStyle = color; ctx.lineWidth = 3;
+  ctx.strokeRect(hx - 0.5, top - 1.5, cell + 1, cell + 3);
+  const label = state === HALT ? "HALT" : STATE_NAMES[state], tw = state === HALT ? 44 : 26, cx = hx + cell / 2;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.roundRect(cx - tw / 2, 2, tw, 18, 4);
+  ctx.moveTo(cx - 6, 19); ctx.lineTo(cx + 6, 19); ctx.lineTo(cx, 26);
+  ctx.fill();
+  ctx.fillStyle = "#111"; ctx.font = `bold 13px ${MONO}`;
+  ctx.fillText(label, cx, 11.5);
+}
+
+const histOff = document.createElement("canvas"), histOffCtx = histOff.getContext("2d");
+let histImg = null;
+
+function niceEvery(minRows) {
+  for (let m = 1; ; m *= 10) for (const f of [1, 2, 5]) if (f * m >= minRows) return f * m;
+}
+
+// Space-time diagram: one row per configuration, newest at the bottom. Older rows are
+// reconstructed by walking the undo log backwards from the current tape.
+function drawHistory() {
+  const { ctx, w, h } = setupCanvas(histCanvas);
+  const cell = +zoomInput.value, gutter = 70;
+  const cols = Math.max(1, Math.floor((w - gutter) / cell));
+  const rows = Math.max(1, Math.min(Math.floor(h / cell), logLen + 1));
+  follow(histView, cols);
+  const left = histView.left;
+
+  const grid = new Uint8Array(rows * cols), headCol = new Int32Array(rows), headState = new Int8Array(rows);
+  const win = new Uint8Array(cols);
+  for (let c = 0; c < cols; c++) win[c] = readCell(left + c);
+  let s = state, hd = head, li = logEnd;
+  for (let a = 0; a < rows; a++) {
+    const y = rows - 1 - a;
+    grid.set(win, y * cols);
+    headCol[y] = hd - left; headState[y] = s;
+    if (a < rows - 1) {
+      li = (li - 1) & LOG_MASK;
+      s = logState[li]; hd = logHead[li];
+      const c = hd - left;
+      if (c >= 0 && c < cols) win[c] = logSym[li];
+    }
+  }
+
+  // Paint one pixel per cell offscreen, then scale up without smoothing.
+  if (!histImg || histImg.width !== cols || histImg.height !== rows) {
+    histOff.width = cols; histOff.height = rows;
+    histImg = histOffCtx.createImageData(cols, rows);
+  }
+  const data = histImg.data, small = cell < 10;
+  for (let i = 0, p = 0; i < grid.length; i++, p += 4) {
+    const rgb = SYM_RGB[grid[i]];
+    data[p] = rgb[0]; data[p + 1] = rgb[1]; data[p + 2] = rgb[2]; data[p + 3] = 255;
+  }
+  if (small) {
+    for (let y = 0; y < rows; y++) {
+      const c = headCol[y];
+      if (c < 0 || c >= cols) continue;
+      const rgb = headState[y] === HALT ? HALT_RGB : STATE_RGB[headState[y]], p = (y * cols + c) * 4;
+      data[p] = rgb[0]; data[p + 1] = rgb[1]; data[p + 2] = rgb[2];
+    }
+  }
+  histOffCtx.putImageData(histImg, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(histOff, 0, 0, cols, rows, gutter, 0, cols * cell, rows * cell);
+
+  if (cell >= 6) {   // grid lines
+    ctx.strokeStyle = HIST_BG; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let c = 1; c < cols; c++) { const x = gutter + c * cell + 0.5; ctx.moveTo(x, 0); ctx.lineTo(x, rows * cell); }
+    for (let y = 1; y < rows; y++) { const yy = y * cell + 0.5; ctx.moveTo(gutter, yy); ctx.lineTo(gutter + cols * cell, yy); }
+    ctx.stroke();
+  }
+  if (!small) {      // head outlines and digits
+    ctx.lineWidth = 2;
+    for (let y = 0; y < rows; y++) {
+      const c = headCol[y];
+      if (c < 0 || c >= cols) continue;
+      ctx.strokeStyle = stateColor(headState[y]);
+      ctx.strokeRect(gutter + c * cell + 1.5, y * cell + 1.5, cell - 2, cell - 2);
+    }
+    if (cell >= 14) {
+      ctx.font = `bold ${Math.floor(cell * 0.6)}px ${MONO}`;
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      for (let y = 0; y < rows; y++)
+        for (let c = 0; c < cols; c++) {
+          const v = grid[y * cols + c];
+          if (!v) continue;
+          ctx.fillStyle = SYM_TEXT[v];
+          ctx.fillText(v, gutter + (c + 0.5) * cell, (y + 0.5) * cell + 1);
+        }
+    }
+  }
+
+  // Step numbers in the gutter.
+  const every = niceEvery(Math.ceil(13 / cell));
+  ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (let y = 0; y < rows; y++) {
+    const st = steps - (rows - 1 - y), current = y === rows - 1;
+    if (!current && (st % every !== 0 || rows - 1 - y < Math.ceil(13 / cell))) continue;
+    ctx.fillStyle = current ? "#4fc3f7" : "#6b7486";
+    ctx.font = `${current ? "bold " : ""}10px ${MONO}`;
+    ctx.fillText(st.toLocaleString(), gutter - 8, Math.min(h - 6, Math.max(6, (y + 0.5) * cell)));
+  }
+
+  $("histInfo").textContent =
+    `last ${rows.toLocaleString()} of ${(steps + 1).toLocaleString()} configurations · ` +
+    `cells ${left}…${left + cols - 1}` + (logLen === LOG_SIZE ? ` · undo limited to ${LOG_SIZE.toLocaleString()} steps` : "");
+}
+
+// ---------- Run controls ----------
+const playBtn = $("playBtn"), stepBtn = $("stepBtn"), backBtn = $("backBtn"), speedInput = $("speed");
+let playing = false, acc = 0, lastTime = 0, measured = 0, measureSteps = 0, measureStart = 0;
+
+// Slider 0..100 maps logarithmically to 0.5 .. 10M steps/s; the far right is "as fast as possible".
+function rate() {
+  const v = +speedInput.value;
+  return v >= 100 ? Infinity : Math.pow(10, -0.3 + v * 0.073);
+}
+
+function fmtRate(r) {
+  if (r >= 1e6) return (r / 1e6).toFixed(r >= 1e7 ? 0 : 1) + "M";
+  if (r >= 1e3) return (r / 1e3).toFixed(r >= 1e4 ? 0 : 1) + "k";
+  return r >= 10 ? r.toFixed(0) : r.toFixed(1);
+}
+
+function updateSpeedLabel() {
+  const r = rate();
+  let txt = r === Infinity ? "max" : `${fmtRate(r)} steps/s`;
+  if (playing && measured && r >= 1e4 && (r === Infinity || measured < r * 0.8)) txt += ` (actual ${fmtRate(measured)}/s)`;
+  $("speedLabel").textContent = txt;
+}
+
+function render() {
+  $("statSteps").textContent = steps.toLocaleString();
+  const st = $("statState");
+  st.textContent = state === HALT ? "HALT" : STATE_NAMES[state];
+  st.style.color = stateColor(state);
+  $("statHead").textContent = head;
+  $("statOnes").textContent = nonblank.toLocaleString();
+  const status = $("statStatus"), halted = state === HALT;
+  status.textContent = halted ? "Halted" : playing ? "Running" : steps === 0 ? "Ready" : "Paused";
+  status.className = halted ? "halted" : playing ? "running" : "";
+  playBtn.textContent = playing ? "Pause" : "Play";
+  playBtn.disabled = stepBtn.disabled = halted;
+  backBtn.disabled = logLen === 0;
+  updateHighlights();
+  updateSpeedLabel();
+  drawTape();
+  drawHistory();
+}
+
+function play() {
+  if (playing || state === HALT) return;
+  playing = true; acc = 0; measured = 0;
+  lastTime = measureStart = performance.now(); measureSteps = steps;
+  requestAnimationFrame(frame);
+  render();
+}
+
+function pause() {
+  if (!playing) return;
+  playing = false;
+  render();
+}
+
+function frame(now) {
+  if (!playing) return;
+  const dt = Math.min(250, now - lastTime);
+  lastTime = now;
+  const r = rate(), deadline = performance.now() + 12, before = steps;
+  if (r === Infinity) {
+    while (state !== HALT && performance.now() < deadline) run(250000);
+  } else {
+    acc += r * dt / 1000;
+    let k = Math.floor(acc);
+    acc -= k;
+    while (k > 0 && state !== HALT) {
+      k -= run(Math.min(k, 250000));
+      if (performance.now() > deadline) { acc = 0; break; }   // can't keep up: drop the backlog
+    }
+  }
+  if (now - measureStart > 500) {
+    measured = (steps - measureSteps) * 1000 / (now - measureStart);
+    measureStart = now; measureSteps = steps;
+  }
+  if (state === HALT) playing = false;
+  if (steps !== before || !playing) render();
+  if (playing) requestAnimationFrame(frame);
+}
+
+function stepOnce() { pause(); run(1); render(); }
+function back() { pause(); if (stepBack()) render(); }
+
+function fullReset() {
+  playing = false;
+  readInputs();
+  resetSim();
+  centerViews();
+  render();
+}
+
+function initRunControls() {
+  playBtn.addEventListener("click", () => playing ? pause() : play());
+  stepBtn.addEventListener("click", stepOnce);
+  backBtn.addEventListener("click", back);
+  $("resetBtn").addEventListener("click", fullReset);
+  speedInput.addEventListener("input", () => { acc = 0; measured = 0; updateSpeedLabel(); });
+  zoomInput.addEventListener("input", () => { histView.left = null; drawHistory(); });
+  document.addEventListener("keydown", e => {
+    if (e.target.closest("input, select, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === " ") { e.preventDefault(); playing ? pause() : play(); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); stepOnce(); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); back(); }
+    else if (e.key === "r" || e.key === "R") fullReset();
+  });
+  // Stop Space from also "clicking" whichever button has focus.
+  document.addEventListener("keyup", e => { if (e.key === " " && e.target.tagName === "BUTTON") e.preventDefault(); });
+  new ResizeObserver(() => { if (!playing) { drawTape(); drawHistory(); } }).observe(document.body);
+}
+
+// ---------- Init ----------
+initMachineControls();
+initRunControls();
+loadCode(PRESETS[2].code);
+structureChanged();
+</script>
+</body>
+</html>
